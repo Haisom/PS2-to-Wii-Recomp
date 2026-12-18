@@ -191,6 +191,7 @@ $(BUILD_DIR)/third_party/ps2-native-recomp/runtime/src/kernel.o $(BUILD_DIR)/thi
 $(RUNTIME_OBJECTS): $(RUNTIME)/include/ps2/pace.hpp
 $(BUILD_DIR)/wii-runner/vector_probe.o: $(RUNTIME)/include/ps2/vu.hpp
 $(BUILD_DIR)/wii-runner/main.o: $(ROOT)/wii-runner/include/ps2wii/trace_history.hpp
+$(BUILD_DIR)/wii-runner/main.o: $(ROOT)/wii-runner/include/ps2wii/button_probe.hpp
 $(BUILD_DIR)/wii-runner/main.o: $(ROOT)/wii-input/include/ps2wii/controls.hpp
 $(BUILD_DIR)/wii-runner/main.o $(BUILD_DIR)/wii-input/src/input.o: $(ROOT)/wii-input/include/ps2wii/input.hpp
 

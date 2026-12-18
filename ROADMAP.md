@@ -57,6 +57,8 @@ Use the [plain-English glossary](GLOSSARY.md) to look up abbreviations, build st
 - [x] Identify the first nonuniform picture. Run 37 captured only three nonblack pixels during startup.
 - [x] Identify the first recognizable interface in a private Wii-target capture. Run 39 showed a memory-card prompt with scrambled letters.
 - [x] Verify readable prompt text in the Wii runner’s source image after correcting GS memory byte order in run 40.
+- [x] Distinguish scheduled button presses from pad output during a private run. Both presses in run 41 occurred with the primary device disconnected.
+- [ ] Identify when the Remote disconnects and verify a nonzero mapped button with the primary device connected.
 - [ ] Verify a change of selection and an input-driven transition using the controller bridge.
 - [ ] Verify a representative gameplay loop.
 - [x] Verify a generated code overlay returned on the Wii target.

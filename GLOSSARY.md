@@ -176,6 +176,8 @@ These are [input profile](wii-input/README.md#per-title-controls) options and de
 | Wii Zapper, `zapper_trigger` | A shell holding the Remote. The profile can map its B trigger to a chosen action. It has no separate electronic input. |
 | Balance Board, `balance_board` | The board measures load at its corners. Differences between sides can control the left stick. |
 | `input_profile`, `signals_seen` | A report of loaded settings and observed signals. Check separately for a connected device, valid sensor data and the intended action in gameplay. |
+| `--press`, `button_pulses` | A [diagnostic button press](PROJECT_HANDOFF.md#checking-a-menu-with-diagnostic-inputs) is scheduled by guest vertical blank. The report records changes in the requested buttons and the resulting pad state. It cannot prove the game responded. |
+| `requested_mask`, `pad_mask` | The first number identifies the synthetic input before mapping. The second identifies buttons sent to the PS2 pad service, including live input. Their bit positions can differ. |
 
 ## Collaboration
 

@@ -12,6 +12,27 @@ from tools import wii_probe as probe
 
 
 class ProbeTests(unittest.TestCase):
+    def test_private_button_pulses_require_a_release_and_match_the_boot_key(self):
+        self.assertEqual(probe.button_request([("258", "down", "3"), ("262", "cross", "1")], "T"),
+                         b"P2B1" + bytes([2, 0, 0, 1, 2, 3, 13, 0, 0, 1, 6, 1, 0]) + b"T")
+        for pulses in ([], [(0, "up", 1)], [(1, "up", 0)], [(1, "up", 61)], [(1, "bad", 1)],
+                       [(1, "down", 2), (3, "cross", 4)], [(1000000, "up", 1)],
+                       [(3 * n + 1, "down", 1) for n in range(9)]):
+            with self.subTest(pulses=pulses), self.assertRaises(ValueError):
+                probe.button_request(pulses, "T")
+
+    def test_button_requests_are_separate_from_pad_output_and_physical_signals(self):
+        trace = (b"button_pulse frame=258 copy=249 mask=2000 connected=1 pad=0040\n"
+                 b"button_pulse frame=261 copy=252 mask=0000 connected=1 pad=0000\n"
+                 b"button_pulse frame=262 copy=253 mask=0001 connected=0 pad=0000\n"
+                 b"button_pulse frame=263 copy=254 mask=0000 connected=1 pad=")
+        report = probe.trace_summary(trace)
+        self.assertIsNone(report["input_profile"])
+        events = report["button_pulses"]
+        self.assertEqual([event["pad_mask"] for event in events], [64, 0, 0])
+        self.assertFalse(events[2]["connected"])
+        self.assertEqual(events[2]["requested_mask"], 1)
+
     def test_finish_write_counters_are_independent_of_visible_frames(self):
         trace = (b"gs_finish copy=12 writes=0\ngs_finish copy=13 writes=4294967297\n"
                  b"gs_finish copy=14 writes=")
@@ -70,6 +91,9 @@ class ProbeTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "matching disc"):
                 probe.compare_loads(a, b)
             (b / "staged.json").write_text(json.dumps({**staged, "PICTURES.BIN": "e" * 64}))
+            with self.assertRaisesRegex(ValueError, "matching disc"):
+                probe.compare_loads(a, b)
+            (b / "staged.json").write_text(json.dumps({**staged, "BUTTONS.BIN": "c" * 64}))
             with self.assertRaisesRegex(ValueError, "matching disc"):
                 probe.compare_loads(a, b)
             export(b, "b", 32, dispatch=18)
@@ -327,6 +351,22 @@ class ProbeTests(unittest.TestCase):
                 with (base / "sd.raw").open("rb") as card:
                     card.seek(probe.position(4))
                     self.assertIn(b"CONTROLSBIN", card.read(probe.CLUSTER))
+                self.assertNotIn("BUTTONS.BIN", json.loads(manifest))
+                presses = [("258", "down", "3"), ("262", "cross", "1")]
+                with self.assertRaisesRegex(ValueError, "button probe support"):
+                    probe.stage(base, base, presses=presses)
+                self.assertEqual((base / "staged.json").read_bytes(), manifest)
+                dol.write_bytes(b"fixture input_profile_v1 loaded= buttons.bin")
+                probe.stage(base, base, input_profile=profile, presses=presses)
+                manifest = (base / "staged.json").read_bytes()
+                self.assertEqual(json.loads(manifest)["BUTTONS.BIN"],
+                                 digest(probe.button_request(presses, boot.decode().strip())))
+                with (base / "sd.raw").open("rb") as card:
+                    card.seek(probe.position(4))
+                    self.assertIn(b"BUTTONS BIN", card.read(probe.CLUSTER))
+                with self.assertRaisesRegex(ValueError, "leave a gap"):
+                    probe.stage(base, base, presses=[(1, "up", 3), (3, "down", 2)])
+                self.assertEqual((base / "staged.json").read_bytes(), manifest)
                 profile.write_text('{"boot":"other"}')
                 with self.assertRaisesRegex(ValueError, "boot argument"):
                     probe.stage(base, base, input_profile=profile)

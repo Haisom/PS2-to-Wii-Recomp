@@ -177,8 +177,25 @@ def snapshot_info(data, frame):
             "threads": threads}
 
 
+def button_request(presses, boot: str) -> bytes:
+    """Pack isolated, title-bound button pulses. Leave a neutral interval between presses."""
+    if not 1 <= len(presses) <= 8 or not boot.isascii() or not 1 <= len(boot) <= 255:
+        raise ValueError("Use 1 to 8 button pulses and a valid boot argument")
+    data = bytearray(b"P2B1") + bytes([len(presses)])
+    end = 0
+    for start, name, duration in presses:
+        start, duration = int(start), int(duration)
+        if not end < start < 1_000_000 or not 1 <= duration <= 60:
+            raise ValueError("Start at VBlank 1..999999, hold for 1..60 and leave a gap between presses")
+        if name not in BUTTONS:
+            raise ValueError(f"Unknown normalized button {name!r}. Choose from {', '.join(BUTTONS)}")
+        data.extend(struct.pack(">IBB", start, duration, BUTTONS.index(name)))
+        end = start + duration
+    return bytes(data) + boot.encode("ascii")
+
+
 def stage(folder: Path, build: Path, verify_disc=False, input_profile: Path | None = None,
-          ee_frames=(), picture_interval=None):
+          ee_frames=(), picture_interval=None, presses=()):
     """Reset a disposable card's filesystem, preserving only the verified disc extent."""
     info = json.loads((folder / "disc.json").read_text(encoding="utf-8"))
     size = info["size"]
@@ -207,12 +224,17 @@ def stage(folder: Path, build: Path, verify_disc=False, input_profile: Path | No
     for name, field in (("GAME.ELF", "elf_sha256"), ("BOOT.TXT", "boot_sha256")):
         if hashlib.sha256(files[name].read_bytes()).hexdigest() != info[field]:
             raise ValueError(f"{name} changed since initialization")
-    if input_profile is not None:
-        if b"input_profile_v1 loaded=" not in dol.read_bytes():
-            raise ValueError("This diagnostic does not advertise controller profile support. Rebuild the Wii runner.")
+    if input_profile is not None or presses:
         boot = files["BOOT.TXT"].read_text(encoding="ascii").strip()
         if ":" not in boot:
             boot = "cdrom0:\\" + boot
+    if presses:
+        if b"buttons.bin" not in dol.read_bytes():
+            raise ValueError("Rebuild the Wii diagnostic with button probe support")
+        files["BUTTONS.BIN"] = button_request(presses, boot)
+    if input_profile is not None:
+        if b"input_profile_v1 loaded=" not in dol.read_bytes():
+            raise ValueError("This diagnostic does not advertise controller profile support. Rebuild the Wii runner.")
         files["CONTROLS.BIN"] = compile_profile(input_profile, boot)
     image = folder / "sd.raw"
     if image.is_symlink() or image.stat().st_nlink != 1 or image.stat().st_size != SECTORS * SECTOR:
@@ -508,6 +530,11 @@ def trace_summary(trace: bytes):
     return {
         "activity_samples": list(activity_samples(lines)),
         "input_profile": input_observation(lines),
+        "button_pulses": [{"guest_vblanks": int(m[1]), "copy": int(m[2]),
+                           "requested_mask": int(m[3], 16), "connected": m[4] == "1",
+                           "pad_mask": int(m[5], 16)} for line in lines
+                          if (m := re.fullmatch(r"button_pulse frame=(\d+) copy=(\d+) mask=([0-9A-F]{4}) "
+                                               r"connected=([01]) pad=([0-9A-F]{4})", line))],
         "execution_windows": list(execution_windows(lines)),
         "draw_samples": list(draw_samples(lines)),
         "finish_samples": [{"copy": int(m[1]), "writes": int(m[2])} for line in lines
@@ -606,12 +633,9 @@ def compare_loads(before: Path, after: Path):
             raise ValueError(f"Invalid staged manifest in {folder}")
         hashes = [staged.get(k) for k in ("GAME.ISO", "GAME.ELF", "BOOT.TXT", "BOOT.DOL", "OVERLAYS.IDX")]
         hashes.insert(4, observations.get("overlay_layout"))
-        if "CONTROLS.BIN" in staged:
-            hashes.insert(4, staged["CONTROLS.BIN"])
-        if "EEFRAMES.BIN" in staged:
-            hashes.insert(4, staged["EEFRAMES.BIN"])
-        if "PICTURES.BIN" in staged:
-            hashes.insert(4, staged["PICTURES.BIN"])
+        for name in ("CONTROLS.BIN", "EEFRAMES.BIN", "PICTURES.BIN", "BUTTONS.BIN"):
+            if name in staged:
+                hashes.insert(4, staged[name])
         if any(not isinstance(h, str) or not re.fullmatch("[0-9a-f]{64}", h) for h in hashes):
             raise ValueError(f"Missing or invalid build identity in {folder}")
         by_frame = {}
@@ -720,6 +744,11 @@ def inspect(folder: Path, output: Path | None, summary_only=False):
             if hashlib.sha256(index).hexdigest() != manifest["OVERLAYS.IDX"]:
                 raise ValueError("Overlay index differs from the staged package")
             observations["overlay_layout"], observations["overlay_memory_bytes"] = index_dimensions(index)
+            if "BUTTONS.BIN" in manifest or "buttons.bin" in entries:
+                if ("buttons.bin" not in entries or
+                        hashlib.sha256(read(*entries["buttons.bin"][:2])).hexdigest() != manifest.get("BUTTONS.BIN")):
+                    raise ValueError("Button request differs from the staged package")
+                observations["synthetic_buttons_requested"] = True
             if "CONTROLS.BIN" in manifest:
                 if ("controls.bin" not in entries or
                         hashlib.sha256(read(*entries["controls.bin"][:2])).hexdigest() != manifest["CONTROLS.BIN"]):
@@ -807,6 +836,8 @@ def main():
                          help="private EE memory snapshots at up to four guest vertical blanks divisible by 16")
     prepare.add_argument("--picture-interval", type=int,
                          help="minimum copies between up to 16 extra nonuniform pictures (1 to 255)")
+    prepare.add_argument("--press", action="append", nargs=3, metavar=("VBLANK", "BUTTON", "DURATION"),
+                         help="add a synthetic primary button before mapping for 1..60 VBlanks, up to 8 times")
     test = commands.add_parser("run", help="run a freshly staged Wii DOL with a temporary Dolphin profile")
     test.add_argument("folder", type=Path)
     test.add_argument("build", type=Path)
@@ -835,7 +866,7 @@ def main():
             try:
                 if args.command == "stage":
                     stage(args.folder, args.build, args.verify_disc, args.input_profile, args.ee_frames,
-                          args.picture_interval)
+                          args.picture_interval, args.press)
                 elif args.command == "run":
                     run(args.folder, args.build, args.dolphin, args.seconds)
                 else:

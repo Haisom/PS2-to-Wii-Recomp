@@ -1,6 +1,7 @@
 #include "ps2wii/input.hpp"
 #include "ps2wii/controls.hpp"
 #if defined(PS2WII_BOOT_DIAGNOSTICS)
+#include "ps2wii/button_probe.hpp"
 #include "ps2wii/trace_history.hpp"
 #endif
 
@@ -93,6 +94,8 @@ std::atomic<std::uint32_t> g_trace_sequence{0};
 std::uint32_t g_trace_sequence_flushed = 0;
 #if defined(PS2WII_BOOT_DIAGNOSTICS)
 ps2wii::TraceHistory<> g_trace;
+ps2wii::ButtonProbe g_button_probe;
+ps2wii::TraceHistory<16, 1> g_button_trace;
 bool g_vector_check_passed = false;
 std::atomic<std::uint32_t> g_native_unit_enters{0};
 #endif
@@ -167,7 +170,8 @@ void trace_stage(const char *stage) {
     ++ps2wii_runner_boot_stage;
     std::snprintf(ps2wii_runner_boot_stage_name, sizeof ps2wii_runner_boot_stage_name, "%s", stage);
     if (!g_boot_complete.load(std::memory_order_relaxed)) std::printf("[PS2Wii stage] %s\n", stage);
-    g_trace.append(stage);
+    if (std::strncmp(stage, "button_pulse ", 13) == 0) g_button_trace.append(stage);
+    else g_trace.append(stage);
     g_trace_lock.clear(std::memory_order_release);
 #else
     (void)stage;
@@ -200,6 +204,7 @@ void flush_trace_file() {
         static_cast<unsigned>(g_controls_loaded), static_cast<unsigned>(g_controls.primary),
         static_cast<unsigned>(g_controls.aim), g_controls.trigger, static_cast<unsigned>(g_controls.board),
         g_input_seen.load(std::memory_order_relaxed));
+    g_button_trace.visit([file](const char *line) { std::fprintf(file, "%s\n", line); });
     g_trace.visit([file](const char *line) { std::fprintf(file, "%s\n", line); });
 #if defined(PS2WII_CODE_OVERLAYS)
     ps2wii::write_overlay_profile(file);
@@ -511,6 +516,16 @@ std::uint8_t ps2_pressure(float value) {
 }
 
 void load_controls() {
+#if defined(PS2WII_BOOT_DIAGNOSTICS)
+    if (auto *request = std::fopen((g_root + "buttons.bin").c_str(), "rb")) {
+        std::uint8_t bytes[5 + 8 * 6 + 255 + 1]{};
+        const auto n = std::fread(bytes, 1, sizeof bytes, request);
+        const bool read_ok = std::feof(request) && !std::ferror(request);
+        std::fclose(request);
+        if (!read_ok || !g_button_probe.decode(bytes, n, g_guest_boot_arg))
+            print_error("Invalid button probe or wrong boot argument.");
+    } else if (errno != ENOENT) print_error("Could not open buttons.bin.");
+#endif
     std::FILE *file = std::fopen((g_root + "controls.bin").c_str(), "rb");
     if (!file) {
         if (errno != ENOENT) print_error("Could not open controls.bin.");
@@ -536,16 +551,33 @@ void send_pad(const ps2wii::input::ControllerState &pad, int port) {
     ps2::set_pad_pressure(9, ps2_pressure(pad.r2_analog), port);
 }
 
-void poll_inputs() {
+void poll_inputs(std::uint32_t copies) {
     using namespace ps2wii::input;
     ps2wii::input::poll();
     const auto &wiimote = ps2wii::input::remote(0);
     const auto &cube = gamecube(0);
     const auto &board = balance_board();
     const bool first_remote = primary_is_remote(g_controls, wiimote);
-    send_pad(map_primary(g_controls, first_remote ? wiimote : cube, first_remote, board), 0);
+    auto primary = first_remote ? wiimote : cube;
+#if defined(PS2WII_BOOT_DIAGNOSTICS)
+    const auto frame = g_guest_frame.load(std::memory_order_relaxed);
+    const auto pulse = g_button_probe.buttons(frame);
+    primary.buttons |= pulse;
+    if (pulse & L2) primary.l2_analog = 1.0f;
+    if (pulse & R2) primary.r2_analog = 1.0f;
+#endif
+    const auto mapped = map_primary(g_controls, primary, first_remote, board);
+    send_pad(mapped, 0);
     send_pad(first_remote ? cube : wiimote, 1);
 #if defined(PS2WII_BOOT_DIAGNOSTICS)
+    static std::uint32_t previous_pulse = 0;
+    if (pulse != previous_pulse) {
+        char line[128];
+        std::snprintf(line, sizeof line, "button_pulse frame=%u copy=%u mask=%04X connected=%u pad=%04X",
+                      frame, copies, pulse, unsigned(mapped.connected), unsigned(ps2_buttons(mapped)));
+        trace_stage(line);
+        previous_pulse = pulse;
+    }
     const unsigned seen = (wiimote.connected ? 1u : 0u) | (cube.connected ? 2u : 0u) |
         (wiimote.ir_valid ? 4u : 0u) | (wiimote.motion_plus_valid ? 8u : 0u) |
         (board.connected ? 16u : 0u) | (wiimote.zapper_trigger ? 32u : 0u);
@@ -870,7 +902,7 @@ int main(int, char **) {
         if (++diagnostic_trace_frames % 30u == 0) flush_trace_file();
 #endif
         if (first_loop) trace_stage("main_loop_input_begin");
-        poll_inputs();
+        poll_inputs(rendered_frames);
         if (first_loop) trace_stage("main_loop_input_done");
 #if defined(PS2WII_BOOT_DIAGNOSTICS) && defined(PS2WII_DIAGNOSTIC_COUNTER_ADDRESS)
         if (first_loop) flush_trace_file();  // synthetic guest probe: capture one main-loop checkpoint

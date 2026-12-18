@@ -86,6 +86,14 @@ Recent thread samples include entry and return addresses, pending wakes and the 
 
 Every 16 guest vertical blanks, `semaphores` lists valid semaphore IDs with activity or queued waiters, including the last callers of WaitSema and SignalSema. The per-ID counters cover the interval and can span ID reuse. The thread list also includes workers which never became runnable. Every 32 vertical blanks, `services` includes private IOP thread and SIF reports. A rolling trace may contain only part of a report.
 
+### Checking a menu with diagnostic inputs
+
+First capture the screen without any test inputs. Confirm its timing and available actions. Use a disposable card with no personal saves. To reproduce a press, add one or more `--press VBLANK BUTTON DURATION` options to `wii_probe stage`. A synthetic example is `--press 258 down 3 --press 262 cross 1`. The first pulse is active at guest vertical blanks 258 through 260. Vertical blank 261 leaves the synthetic buttons released. Copy numbers can lag these counters.
+
+The host accepts up to eight ordered pulses starting at 1 through 999999, lasting 1 through 60 vertical blanks each. Leave at least one released vertical blank between pulses. The [button names](wii-input/README.md#per-title-controls) refer to normalized inputs before the selected profile remaps them. The strict diagnostic checks the boot argument in the private `BUTTONS.BIN` request. Restage without `--press` to remove it.
+
+Pulses add to the primary controller’s current readings. They do not connect a missing controller, simulate a sensor, change the mapping or write to game state directly. Avoid other input during the test. The Wii can miss a short pulse if it does not poll during the interval. Examine `button_pulses` for observed presses and releases, connection state and the pad mask sent. An empty event list can mean the run ended early. Check captures before and after each event. Only a separate hardware test can verify a physical controller.
+
 ### Graphics completion and private pictures
 
 To reproduce the run 40 capture, use the strict 4 KiB layout with 606 separate native blocks, 209 banks and reuse collection disabled. Stage with `--picture-interval 18 --ee-frames 304`. Allow the diagnostic to reach at least 311 copies. In the export inspect the prompt and its selection marker visually. The observed 1,050-second time limit is specific to one machine and workload. Keep the captures private.

@@ -19,7 +19,11 @@ Build a reusable native PowerPC converter with optional title adapters. Only tra
 
 Run 40 produced a **readable memory-card prompt** in source copy 311. Run 39 had scrambled text. Preserve the guest byte order of shared GS memory, even when writing wide pixels and reading narrow texture indices. Preserve raw VIF payloads when forwarding graphics commands. See [compatibility evidence](COMPATIBILITY.md) for the tested build.
 
-Next, verify a selection change using normal controller input. Check the mapped pad state and the next source capture before claiming a response. Keep saves isolated and stop on untranslated code. The later phase still loaded 256 blocks per 16 guest vertical blanks. Collect a new placement profile for it before making speed claims.
+Run 41 added a private [button diagnostic](PROJECT_HANDOFF.md#checking-a-menu-with-diagnostic-inputs). The Remote was observed earlier but was disconnected during both pulses. The mapped pad stayed neutral and the selection remained on Retry. No menu interaction is verified. Do not force a connection or write a selection to game memory.
+
+Next, trace Remote connection changes and WPAD probe results by guest VBlank and elapsed Wii time. Check whether inactivity explains the disconnect. Repeat the run 41 inputs with a connected device. Check the actual pad masks and pictures before claiming a response. Keep saves isolated and stop on untranslated code. The later phase still loaded 256 blocks per 16 guest vertical blanks. Collect a new placement profile for it before making speed claims.
+
+GitHub protects main. PRs #4 and #5 merged and the [post-merge checks](https://github.com/Haisom/PS2-to-Wii-Recomp/actions/runs/50320513299) passed. Use topic branches and PRs. The descriptive CI job runs the suite once and the required `test` job forwards the result. Retain that job until the branch rule is migrated. Draft #3 overlaps the merged graphics changes and needs review before reuse.
 
 [Synthetic checks](https://github.com/Haisom/PS2-to-Wii-Recomp/actions/workflows/synthetic.yml) run automatically on pushes to main and on pull requests. Use `python -m tools.check --cxx clang++` for one local summary. Keep all title diagnostics private.
 

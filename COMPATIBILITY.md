@@ -10,7 +10,7 @@
 | IOP translation | Linked 11 IRXs. Static scans from 24 earlier captures yielded 6,570 distinct address and instruction pairs, all present in the new 44,373-entry native table. This check cannot cover future paths. |
 | Resident EE execution | The runner initialized and dispatched to static PPC code at guest PC 0x00100010. |
 | Loaded native code | The overlay loader checked file size and CRC, loaded executable PPC code and recorded a return from unit 2, entry 171, at Wii address 0x92320704. |
-| Controls | The Wii diagnostic loaded a per-title IR profile and reported a Remote connection. No valid IR point or verified gameplay mapping has been demonstrated. |
+| Controls | A per-title IR profile loaded in an earlier run. Run 41 found the default Remote disconnected at both scheduled button presses. No valid IR point, menu response or gameplay mapping has been verified. |
 | Stability, saves and audio | No representative gameplay, sustained stability, saving or audio verification. |
 | Performance and graphics | A 512×448 source capture shows a readable memory-card prompt in run 40. No gameplay baseline. Guest timing counters do not measure rendered FPS. |
 
@@ -135,3 +135,7 @@ Run 39 increased the interval to 20 copies and reached 397 guest vertical blanks
 **First readable interface, 2026-12-18.** Run 40 used DOL `ef25b38977acb8fea6644dddcf06ac187fa5f63d72dc3d73cb2d7bd15e1302cd` and index `a4963314f5a44f4b35e54bc901ed31cfd5385fae50e98d6fb59e46a8a3939139`. The runtime preserved PS2 byte order in shared graphics memory, including when texture indices and wider pixels use the same bytes. The strict build linked 606 native overlays. The 1,050-second diagnostic reached 334 guest vertical blanks and 329 copies. The vector check passed and no explicit stop was recorded. At guest vertical blank 320 there were 220 disc reads, no short reads and 1,593 overlay loads.
 
 With an 18-copy interval, visual inspection of source copy 311 confirmed a readable missing-memory-card message and two choices. The capture precedes final video output. No choice was exercised. This does not verify a physical Wii display, storage, player input, 3D rendering, sustained speed or gameplay.
+
+**Button diagnostic, 2026-12-18.** Run 41 used DOL `d4af615a9e5f3182aa8883cb1a0245ce01972ad8e270d0dd7f497a26dd2dfc39` and index `908cf488250b37e5c5527a0dec24d65db165b3eb2bd548ecf06c2a985f85dab3`. The strict build linked 606 overlays. The isolated 1,220-second run reached 351 guest vertical blanks and 346 framebuffer copies. The vector check passed. At 336 the runner had 220 disc reads, no short reads and 1,849 overlay loads.
+
+Use the run 40 layout with the updated diagnostic, default input settings and `--press 278 down 4 --press 298 cross 4 --picture-interval 20 --ee-frames 272 288 304 336`. The runner observed a Remote connection sometime during startup or execution. At both synthetic presses and both releases (vertical blanks 278, 282, 298 and 302), the primary controller was disconnected and its pad mask was zero. Source copies 263, 283 and 303 all showed the original selection. This attempt provides no evidence of how the game would handle a delivered button. The disconnect cause is unknown.

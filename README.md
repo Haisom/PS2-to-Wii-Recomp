@@ -72,6 +72,8 @@ Use `python -m tools.wii_probe compare-loads D:\work\run-01 D:\work\run-02` to c
 
 Add `--input-profile PATH` to the stage command to select [per-title Wii controls](wii-input/README.md#per-title-controls). Profile selection, sensor observations and verified gameplay are separate checks.
 
+For reproducible private diagnostics, [schedule a button press](PROJECT_HANDOFF.md#checking-a-menu-with-diagnostic-inputs) on a disposable card. Synthetic input can trigger real menu actions. No presses are scheduled by default.
+
 The report separates a display request from a successful copy to the Wii framebuffer. A single-color image still counts as a copy. Diagnostic builds attempt to save the first source image with different RGB values as `first.bmp`. Add `--picture-interval 18` to the stage command to [capture later pictures](PROJECT_HANDOFF.md#graphics-completion-and-private-pictures). Check them visually before drawing conclusions about rendering. Keep images, execution traces, recordings and build outputs private. See the [build handoff](PROJECT_HANDOFF.md) for using a matching report to guide code placement.
 
 Only use software and files you are authorized to examine. This repository contains no game images, BIOS, NAND, extracted game data, or generated game-specific binaries. Keep those files and all conversion outputs outside the repository.
