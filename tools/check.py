@@ -40,7 +40,7 @@ def main():
         for source in sources:
             binary = temp / (source.stem + (".exe" if os.name == "nt" else ""))
             run(args.cxx, "-std=c++20", "-UNDEBUG", "-I", "wii-runner/include",
-                "-I", "wii-input/include", source, "-o", binary)
+                "-I", "wii-input/include", "-I", "third_party/ps2-native-recomp/runtime/include", source, "-o", binary)
             run(binary)
         print(f"Passed {len(sources)} C++ tests", flush=True)
         run(sys.executable, "-m", "tools.localize", "export", temp / "en.json")
