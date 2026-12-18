@@ -7,11 +7,13 @@
 #include "hw.hpp"
 #include "vu_micro.hpp"
 
+#include "ps2/guest_endian.hpp"
 #include "ps2/state.hpp"
 #include "ps2/system.hpp"
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -330,15 +332,20 @@ void unpack_fast(std::uint8_t *mem, std::uint32_t mask, std::uint32_t addr, std:
     for (std::uint32_t n = 0; n < num; ++n) {
         std::uint32_t value[4];
         for (std::uint32_t j = 0; j < Components; ++j) {
+            // Incoming guest bytes have already been decoded to native-order words.
+            // Extract packed lanes numerically so the Wii's big-endian byte layout
+            // does not reverse 8- and 16-bit UNPACK elements.
             const std::size_t at = static_cast<std::size_t>(n) * Components + j;
+            const std::size_t bit = at * Bits;
+            const std::uint32_t packed = reinterpret_cast<const std::uint32_t *>(bytes)[bit / 32] >> (bit % 32);
             if constexpr (Bits == 32) {
-                std::memcpy(&value[j], bytes + at * 4, 4);
+                value[j] = packed;
             } else if constexpr (Bits == 16) {
-                std::uint16_t h;
-                std::memcpy(&h, bytes + at * 2, 2);
+                const std::uint16_t h = static_cast<std::uint16_t>(packed);
                 value[j] = Usn ? h : static_cast<std::uint32_t>(static_cast<std::int32_t>(static_cast<std::int16_t>(h)));
             } else {
-                value[j] = Usn ? bytes[at] : static_cast<std::uint32_t>(static_cast<std::int32_t>(static_cast<std::int8_t>(bytes[at])));
+                const std::uint8_t b = static_cast<std::uint8_t>(packed);
+                value[j] = Usn ? b : static_cast<std::uint32_t>(static_cast<std::int32_t>(static_cast<std::int8_t>(b)));
             }
         }
         if constexpr (Components == 1) {
@@ -721,7 +728,16 @@ void transfer_words(int unit, const std::uint32_t *words, std::uint32_t count) {
 }
 
 void transfer(int unit, const std::uint8_t *data, std::uint32_t qwc) {
-    transfer_words(unit, reinterpret_cast<const std::uint32_t *>(data), qwc * 4);
+    // The DMA delivers PS2 little-endian command/data words. transfer_words
+    // also accepts already-decoded native words from internal callers.
+    if constexpr (std::endian::native == std::endian::little) {
+        transfer_words(unit, reinterpret_cast<const std::uint32_t *>(data), qwc * 4);
+    } else {
+        std::vector<std::uint32_t> words(static_cast<std::size_t>(qwc) * 4);
+        for (std::size_t i = 0; i < words.size(); ++i)
+            words[i] = guest_endian::load32(data + i * 4);
+        transfer_words(unit, words.data(), qwc * 4);
+    }
 }
 
 bool transfer_trip(int unit, const std::uint8_t *data, std::uint32_t qwc, const gs::TripTicket &ticket) {
