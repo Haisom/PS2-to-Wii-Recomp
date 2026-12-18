@@ -10,6 +10,7 @@
 #include "ps2/os.hpp"
 #include "ps2/system.hpp"
 #include "vif.hpp"
+#include "ps2/guest_endian.hpp"
 #include "vu_micro.hpp"
 
 #include "ps2/state.hpp"
@@ -306,7 +307,7 @@ void run_from_spr_chain() {
     }
     for (int guard = 0; !end && guard < 1'000'000; ++guard) {
         std::uint64_t tag;
-        std::memcpy(&tag, g_spr + (c.sadr & (kScratchpadSize - 1)), 8);
+        tag = guest_endian::load64(g_spr + (c.sadr & (kScratchpadSize - 1)));
         c.sadr = (c.sadr + 16) & (kScratchpadSize - 1);
         c.chcr = (c.chcr & 0xFFFFu) | (static_cast<std::uint32_t>(tag >> 16) << 16);
         const std::uint32_t qwc = static_cast<std::uint32_t>(tag) & 0xFFFFu;
@@ -444,7 +445,7 @@ void run_chain(int ch) {
         }
         const std::uint8_t *tagp = source(c.tadr);
         std::uint64_t tag;
-        std::memcpy(&tag, tagp, 8);
+        tag = guest_endian::load64(tagp);
         c.chcr = (c.chcr & 0xFFFFu) | (static_cast<std::uint32_t>(tag >> 16) << 16);
         const std::uint32_t qwc = static_cast<std::uint32_t>(tag) & 0xFFFFu;
         const std::uint32_t id = static_cast<std::uint32_t>(tag >> 28) & 7u;
@@ -456,7 +457,8 @@ void run_chain(int ch) {
             // looked harmless, since a zero word is a NOP, but a command still waiting for its data takes those words as data:
             // Tekken 5 sends an UNPACK across a tag, and the two extra words pushed its last two data words out as commands.)
             std::uint32_t q[2];
-            std::memcpy(q, tagp + 8, 8);
+            q[0] = guest_endian::load32(tagp + 8);
+            q[1] = guest_endian::load32(tagp + 12);
             vif::transfer_words(ch, q, 2);
         } else if (tte && ch == 9) {
             // toSPR with the tag transfer enabled copies the whole 16-byte tag into the scratchpad ahead of its data (the game
@@ -600,7 +602,7 @@ bool ipu_pull(std::uint8_t *qword) {
             return false;
         }
         std::uint64_t tag;
-        std::memcpy(&tag, source(c.tadr), 8);
+        tag = guest_endian::load64(source(c.tadr));
         c.chcr = (c.chcr & 0xFFFFu) | (static_cast<std::uint32_t>(tag >> 16) << 16);
         const std::uint32_t qwc = static_cast<std::uint32_t>(tag) & 0xFFFFu;
         const std::uint32_t id = static_cast<std::uint32_t>(tag >> 28) & 7u;
