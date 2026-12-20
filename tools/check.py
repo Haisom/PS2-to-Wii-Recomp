@@ -74,9 +74,21 @@ def runtime_checks(run, temp, cxx):
         extra = []
         if source.stem == "iop_execution":
             extra = ["-I", native / "include", "-I", native / "src", *generated_iop(run, temp)]
+        if source.stem == "vu_wrap":
+            recomp = native.parent / "recomp"
+            extra = ["-I", native / "include", "-I", native / "src", "-I", recomp,
+                     recomp / "vurecomp_gen.cpp"]
         run(cxx, "-std=c++20", "-UNDEBUG", "-I", "wii-runner/include",
             "-I", "wii-input/include", source, *extra, "-o", binary)
-        run(binary)
+        if source.stem == "vu_wrap":
+            generated = temp / "vu-wrap"
+            run(binary, generated)
+            program = temp / ("vu_wrap_execution" + binary.suffix)
+            run(cxx, "-std=c++20", "-UNDEBUG", "-DPS2WII_STRICT_AOT=1", "-I", native / "include",
+                "tests/fixtures/vu_wrap_execution.cpp", *sorted(generated.glob("vu1_*.cpp")), "-o", program)
+            run(program, timeout=15)
+        else:
+            run(binary)
     print(f"Passed {len(sources)} C++ programs", flush=True)
 
 
@@ -92,9 +104,9 @@ def main():
         env = dict(os.environ, TMP=directory, TEMP=directory, TMPDIR=directory)
         env.pop("PS2WII_CATALOG", None)
 
-        def run(*command):
+        def run(*command, timeout=None):
             result = subprocess.run(command, cwd=ROOT, env=env, stdout=subprocess.PIPE,
-                                    stderr=subprocess.STDOUT)
+                                    stderr=subprocess.STDOUT, timeout=timeout)
             if result.returncode:
                 sys.stderr.buffer.write(result.stdout)
                 raise SystemExit(f"Failed with exit code {result.returncode}: {command}")
