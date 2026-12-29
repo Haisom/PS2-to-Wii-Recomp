@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import BinaryIO, Callable, Iterator
 
 from tools.localize import configure, msg
+from tools.overlay_elf import binary_payload
 
 
 SECTOR_SIZE = 2048
@@ -1422,9 +1423,10 @@ def plan_overlays_command(args: argparse.Namespace) -> int:
     return 0
 
 
-def _read_ppc_elf(path: Path) -> tuple[list[dict[str, object]], dict[str, tuple[int, int, int]], list[str]]:
+def _read_ppc_elf(path: Path, *, data: bytes | None = None) -> tuple[list[dict[str, object]], dict[str, tuple[int, int, int]], list[str]]:
     """Read allocatable sections and defined ELF32 PPC symbols without binutils nm."""
-    data = path.read_bytes()
+    if data is None:
+        data = path.read_bytes()
     if len(data) < 52 or data[:6] != b"\x7fELF\x01\x02":
         raise DiscError(f"Expected a 32-bit big-endian PowerPC ELF: {path}")
     elf_type, machine = struct.unpack_from(">HH", data, 16)
@@ -1884,7 +1886,8 @@ def build_overlays_command(args: argparse.Namespace) -> int:
             if linked.returncode != 0:
                 detail = (linked.stderr or linked.stdout).strip()
                 raise DiscError(f"PowerPC overlay link failed for {module}[{chunk_index}]: {detail[-5000:]}")
-            sections, symbols, _ = _read_ppc_elf(elf_path)
+            elf_data = elf_path.read_bytes()
+            sections, symbols, _ = _read_ppc_elf(elf_path, data=elf_data)
             alloc_sections = sections
             if any(int(item["address"]) < address_base for item in alloc_sections):
                 raise DiscError(f"Overlay {module}[{chunk_index}] contains an allocatable section below its code slot")
@@ -1898,12 +1901,16 @@ def build_overlays_command(args: argparse.Namespace) -> int:
                 if value == 0 and name and name[0] == "_":
                     # Undefined mangled symbols remain zero in the linked ELF.
                     raise DiscError(f"Overlay {module}[{chunk_index}] has an unresolved symbol: {name}")
-            copied = subprocess.run([str(objcopy), "-O", "binary", str(elf_path), str(bin_path)],
-                                     check=False, capture_output=True, text=True, errors="replace")
-            if copied.returncode != 0 or not bin_path.is_file():
-                detail = (copied.stderr or copied.stdout).strip()
-                raise DiscError(f"Could not extract raw overlay {module}[{chunk_index}]: {detail[-3000:]}")
-            payload = bin_path.read_bytes()
+            payload = binary_payload(elf_data, sections, address_base, memory_bytes)
+            if payload is None:
+                copied = subprocess.run([str(objcopy), "-O", "binary", str(elf_path), str(bin_path)],
+                                         check=False, capture_output=True, text=True, errors="replace")
+                if copied.returncode != 0 or not bin_path.is_file():
+                    detail = (copied.stderr or copied.stdout).strip()
+                    raise DiscError(f"Could not extract raw overlay {module}[{chunk_index}]: {detail[-3000:]}")
+                payload = bin_path.read_bytes()
+            else:
+                bin_path.write_bytes(payload)
             if not payload or len(payload) > memory_bytes:
                 raise DiscError(f"Raw overlay size is inconsistent for {module}[{chunk_index}]")
             safe_filename_module = re.sub(r"[^A-Za-z0-9_.-]", "_", module)
