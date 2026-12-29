@@ -731,23 +731,6 @@ def _write_json(path: Path, data: dict[str, object]) -> None:
     temporary.replace(path)
 
 
-def _is_wii_powerpc_object(path: Path) -> bool:
-    try:
-        with path.open("rb") as source:
-            header = source.read(52)
-    except OSError:
-        return False
-    return (
-        len(header) == 52
-        and header[:4] == b"\x7fELF"
-        and header[4] == 1
-        and header[5] == 2
-        and int.from_bytes(header[16:18], "big") == 1
-        and int.from_bytes(header[18:20], "big") == 20
-        and path.stat().st_size >= 52
-    )
-
-
 def verify_ee_units(generated: Path, kib: int) -> dict[str, int]:
     """Check generated resident and XFF dispatch tables before the lengthy PPC compilation."""
     table = (generated / "table.cpp").read_text(encoding="utf-8")
@@ -891,6 +874,8 @@ def translate_game_command(args: argparse.Namespace) -> int:
 
 def compile_ppc_command(args: argparse.Namespace) -> int:
     """Compile generated game C++ into Wii PowerPC object files, without linking."""
+    from tools import ppc_progress
+
     source_root = args.input.resolve()
     runtime_include = args.runtime_include.resolve()
     output = args.output.resolve()
@@ -932,17 +917,18 @@ def compile_ppc_command(args: argparse.Namespace) -> int:
     if args.jobs < 1 or args.jobs > 32:
         raise DiscError("--jobs must be between 1 and 32.")
 
-    cpp_files = sorted(source_root.rglob("*.cpp"))
-    if not cpp_files:
-        raise DiscError(f"No generated C++ source files were found under {source_root}")
     input_files = []
+    cpp_files = []
+    sources = []
     for root_name, root in include_roots:
         for path in sorted(item for item in root.rglob("*") if item.is_file()):
-            input_files.append({
-                "root": root_name,
-                "path": path.relative_to(root).as_posix(),
-                "sha256": _sha256_file(path),
-            })
+            item = {"path": path.relative_to(root).as_posix(), "sha256": _sha256_file(path)}
+            input_files.append({"root": root_name, **item})
+            if root_name == "generated" and path.match("*.cpp"):
+                cpp_files.append(path)
+                sources.append(item)
+    if not cpp_files:
+        raise DiscError(f"No generated C++ source files were found under {source_root}")
     version = subprocess.run([str(compiler), "--version"], check=False, text=True, capture_output=True, errors="replace")
     if version.returncode != 0:
         raise DiscError(f"Could not query the C++ compiler version: {compiler}")
@@ -966,10 +952,7 @@ def compile_ppc_command(args: argparse.Namespace) -> int:
         "source_directory": str(source_root),
         "runtime_include": str(runtime_include),
         "runtime_source": str(runtime_source) if is_iop_generated else None,
-        "sources": [
-            {"path": source.relative_to(source_root).as_posix(), "sha256": _sha256_file(source)}
-            for source in cpp_files
-        ],
+        "sources": sources,
         "input_files": input_files,
     }
     state_path = output / "compile-state.json"
@@ -991,25 +974,43 @@ def compile_ppc_command(args: argparse.Namespace) -> int:
         output.mkdir(parents=True)
     _write_json(state_path, build_state)
 
-    def compile_one(source: Path) -> tuple[str, Path, int, str, str]:
+    # Older manifests remain readable, but an object without a successful
+    # compilation receipt must be rebuilt once, even if its header looks valid.
+    build_id = hashlib.sha256(json.dumps([build_state, _sha256_file(compiler)],
+                                        sort_keys=True).encode()).hexdigest()
+    journal = output / "compile-progress.jsonl"
+    completed = ppc_progress.completed(journal, build_id) if args.resume else {}
+
+    def compile_one(source: Path):
         relative = source.relative_to(source_root)
+        name = relative.as_posix()
         object_path = output / relative.with_suffix(".o")
-        if args.resume and _is_wii_powerpc_object(object_path):
-            return relative.as_posix(), object_path, 0, "", ""
-        object_path.parent.mkdir(parents=True, exist_ok=True)
+        if name in completed and ppc_progress.object_digest(object_path) == completed[name]:
+            return (name, object_path, 0, "", ""), None
         command = [
             str(compiler), *flags,
             *(f"-I{root}" for _, root in include_roots),
-            "-c", str(source), "-o", str(object_path),
+            "-c", str(source),
         ]
-        result = subprocess.run(command, check=False, text=True, capture_output=True, errors="replace")
-        return relative.as_posix(), object_path, result.returncode, result.stdout, result.stderr
+        code, stdout, stderr, digest = ppc_progress.compile_object(command, object_path)
+        return (name, object_path, code, stdout, stderr), digest
 
     results: list[tuple[str, Path, int, str, str]] = []
-    with ThreadPoolExecutor(max_workers=args.jobs) as executor:
+    reused = 0
+    with journal.open("ab+") as progress, ThreadPoolExecutor(max_workers=args.jobs) as executor:
+        if progress.tell():
+            progress.seek(-1, os.SEEK_END)
+            if progress.read(1) != b"\n":
+                progress.write(b"\n")  # isolate a torn last line from the next receipt
         futures = [executor.submit(compile_one, source) for source in cpp_files]
         for completed_count, future in enumerate(as_completed(futures), start=1):
-            results.append(future.result())
+            result, digest = future.result()
+            results.append(result)
+            if digest:
+                progress.write((json.dumps([build_id, result[0], digest]) + "\n").encode())
+                progress.flush()
+            elif result[2] == 0:
+                reused += 1
             if completed_count == 1 or completed_count % 8 == 0 or completed_count == len(futures):
                 print(msg("PowerPC compile progress: {completed_count}/{total}",
                           completed_count=completed_count, total=len(futures)))
@@ -1035,6 +1036,8 @@ def compile_ppc_command(args: argparse.Namespace) -> int:
         "boot_diagnostics": args.boot_diagnostics,
         "jobs": args.jobs,
         "resumed": args.resume,
+        "reused_objects": reused,
+        "compile_attempts": len(results) - reused,
         "source_directory": str(source_root),
         "source_count": len(cpp_files),
         "object_count": len(objects),
