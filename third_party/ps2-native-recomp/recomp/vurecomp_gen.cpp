@@ -1061,11 +1061,9 @@ std::string generate(const Program &p0, std::string &name, const std::vector<Pro
     std::string o = head + std::string(late_flags ? "    FlagPipeV fl;\n" : "    FlagPipe fl;\n") + std::string("    fl.start(r);\n    bool pend = false, pendj = false, ending = false;\n    std::uint32_t jpc = 0;\n    (void)pend;\n    (void)pendj;\n    (void)ending;\n    (void)jpc;\n") +
                     (moved ? std::format("    const std::uint32_t sh = (vu::entry() - {}u) & {}u;\n    (void)sh;\n", p.entry & kMask, kMask) : std::string());
     // A VU1 program that never reaches its E bit (bad data, a wrong loop count) gives up after a limit as the interpreter does
-    // (vu_micro.cpp), instead of running on the vector-unit thread for ever (#177). The pairs stand in the function in address order
-    // and every other way from one to the next goes forward, so a loop needs a taken branch to its own pair or an earlier one: only
-    // those count (`back`), and a program without one pays nothing. Each round is at least two pairs (the branch and its delay
-    // slot), so 1000000 rounds are more instructions than the interpreter's 1000000 steps: a program that ends in the interpreter
-    // ends here as before. The count is looked at every 256 rounds, where the runner's stop switch also lets a closed window end
+    // (vu_micro.cpp), instead of running on the vector-unit thread for ever (#177). Count backward branches and sequential
+    // wraps to zero. The latter can be the only backward edge in a loop. Programs with neither edge need no counter.
+    // The count is checked every 256 rounds, where the runner's stop switch also lets a closed window end
     // the run. It is read as the flag itself (vu::g_stop, the one vu::stopped() reads): a call there, after which the loop goes on,
     // would make the compiler keep every vector register the loop holds safe across it. Both go to one way out per program
     // (give_up), which writes the registers back like every other way out and flushes the lanes of the site that came (`site`).
@@ -1073,12 +1071,21 @@ std::string generate(const Program &p0, std::string &name, const std::vector<Pro
         const std::uint32_t prev = (pc - 8u) & kMask;
         return p.unit == 1 && in.count(prev) && !(word(p.code, prev + 4) & 0x80000000u) && lowers[prev].branch && (lowers[prev].target & kMask) <= pc;
     };
-    bool any_back = false;
+    const bool wraps = p.unit == 1 && in.count(kMask - 7u) && in.count(0);
+    bool any_back = wraps;
     for (std::uint32_t pc : pcs) any_back = any_back || back(pc);
     if (p.unit == 0 || any_back) o += "    std::uint32_t steps = 0;\n";
     if (any_kick) o += "    bool pendk = false;\n    std::uint32_t kaddr = 0;\n    (void)pendk;\n    (void)kaddr;\n";
     // the lanes each site flushes on its way out, done at the way out itself (`site`), so the loops hold only the count
     std::vector<std::string> give_up_flush;
+    const auto count_round = [&](std::uint32_t pc) {
+        std::string to = "goto give_up;";
+        if (const std::string f = leave(pc); !f.empty()) {
+            to = std::format("site = {}u; goto give_up;", give_up_flush.size());
+            give_up_flush.push_back(f);
+        }
+        return std::format("if (!(++steps & 255u) && (steps >= 1000000u || vu::g_stop->load(std::memory_order_relaxed))) {{ {} }} ", to);
+    };
     if (any_back && (lazy || any_kick)) o += "    unsigned site = 0;\n    (void)site;\n";
     if (dyn) o += "    const Vu0Regs saved = r;\n    std::uint8_t saved_mem[4096];\n    std::memcpy(saved_mem, mem, sizeof saved_mem);\n";
     if (!delay.empty()) o += "    std::uint16_t bk = 0, next_bk = 0;\n    unsigned bi = 0;\n    (void)bk;\n    (void)next_bk;\n    (void)bi;\n";
@@ -1164,6 +1171,7 @@ std::string generate(const Program &p0, std::string &name, const std::vector<Pro
             else if (kind == ps2::vu::kQDynamic) qread = "fl.sync_q(r); ";
         }
         const std::uint32_t next_pc = (pc + 8u) & kMask;
+        const auto wrap_guard = wraps && !next_pc ? count_round(pc) : std::string();
         if (split_slot.count(pc)) {
             o += std::format("{}: {{ {}{}{}{}", label(pc), stop, pro, qread, body);
             const int lw = (hi & 0x80000000u) || !l.supported ? -1 : l.writes;
@@ -1176,7 +1184,7 @@ std::string generate(const Program &p0, std::string &name, const std::vector<Pro
             if (hi & 0x40000000u) o += "ending = true; ";
             const std::uint32_t resume = (lowers[pc].branch || lowers[pc].jump) ? pc : next_pc;
             if (!in.count(next_pc)) o += std::format("}}{}vu::interpret(1, {});\n    return;\n", meet(pc, next_pc), addr(resume));
-            else o += std::format("}}{}{}goto {};\n", meet(pc, next_pc), edge(next_pc), label(next_pc));
+            else o += std::format("}}{}{}{}goto {};\n", wrap_guard, meet(pc, next_pc), edge(next_pc), label(next_pc));
         }
         o += std::format("{}: {{ {}{}{}", split_slot.count(pc) ? std::format("LF_{:04X}", pc) : label(pc), stop, pro, qread);
         o += body;
@@ -1199,15 +1207,7 @@ std::string generate(const Program &p0, std::string &name, const std::vector<Pro
                 o += std::format("    if (ending) {{ {}r.tpc = {}; return; }}\n", leave(pc), tpc);
             }
             if (pl.branch) {
-                std::string count;
-                if (back(pc)) {
-                    std::string to = "goto give_up;";
-                    if (const std::string f = leave(pc); !f.empty()) {
-                        to = std::format("site = {}u; goto give_up;", give_up_flush.size());
-                        give_up_flush.push_back(f);
-                    }
-                    count = std::format("if (!(++steps & 255u) && (steps >= 1000000u || vu::g_stop->load(std::memory_order_relaxed))) {{ {} }} ", to);
-                }
+                const auto count = back(pc) ? count_round(pc) : std::string();
                 o += std::format("    if (pend) {{ pend = false; {}{}{}goto {}; }}\n", count, meet(pc, pl.target & kMask), edge(pl.target & kMask), label(pl.target));
             }
             if (pl.jump && dyn) {
@@ -1221,10 +1221,13 @@ std::string generate(const Program &p0, std::string &name, const std::vector<Pro
                 o += std::format("    if (pendj) {{ pendj = false; {}goto dispatch; }}\n", leave(pc));
             }
         }
-        const std::uint32_t next = (pc + 8u) & kMask;
-        if (!in.count(next)) o += std::format("    {}vu::interpret(1, {});\n    return;\n", leave(pc), addr(next));
-        else if (split_slot.count(next)) o += std::format("    {}{}goto LF_{:04X};\n", meet(pc, next), edge(next), next);
-        else if (const std::string e = meet(pc, next) + edge(next); !e.empty()) o += "    " + e + "\n";
+        // The labels are emitted in address order. Crossing the boundary
+        // needs a real jump, after pending branches and E bits have resolved.
+        if (!wrap_guard.empty()) o += "    " + wrap_guard + "\n";
+        if (!in.count(next_pc)) o += std::format("    {}vu::interpret(1, {});\n    return;\n", leave(pc), addr(next_pc));
+        else if (split_slot.count(next_pc)) o += std::format("    {}{}goto LF_{:04X};\n", meet(pc, next_pc), edge(next_pc), next_pc);
+        else if (!next_pc) o += std::format("    {}{}goto L_0000;\n", meet(pc, next_pc), edge(next_pc));
+        else if (const std::string e = meet(pc, next_pc) + edge(next_pc); !e.empty()) o += "    " + e + "\n";
     }
     if (dyn) o += std::format("bail:\n    r = saved;\n    std::memcpy(mem, saved_mem, sizeof saved_mem);\n    vu::vu0_restart({}u);\n    return;\n", p.entry & kMask);
     if (any_back) {
@@ -1305,7 +1308,8 @@ namespace ps2::vurecomp {
 // 22: VU1 programs count the rounds of their loops and give up after 1000000 like the interpreter (#177).
 // 23: adds, subtracts and multiplies round toward zero as the console does (#128).
 // 24: XGKICK executes after a 1-instruction delay so a store in its delay slot completes first.
-const char *const kGeneratorVersion = "vurecomp 24";
+// 25: explicit VU0 and VU1 fallthrough across the micro-memory boundary.
+const char *const kGeneratorVersion = "vurecomp 25";
 
 // The key a program is built and found under, worked out from its code: VU0 keeps program_key (the address counts), VU1 has program_key_moved
 // (the same code at any address is one program). A recording of the old kind (VU1, its name holds a key that counted the address) is a

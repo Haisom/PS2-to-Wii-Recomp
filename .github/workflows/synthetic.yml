@@ -52,6 +52,7 @@ jobs:
           - Translate a five-instruction PS2 input/output processor program to C++, compile it and run both branch paths.
           - Check delay slots, return addresses, signed arithmetic, the zero register and instruction budgets.
           - Exercise code lookup and reuse, controller mappings, diagnostic counters, trace retention and VU recording names.
+          - Compile and execute synthetic vector programs across the VU0 and VU1 memory boundaries and check loop cancellation.
           - Run the actual VIF decoder on 32-bit big-endian PowerPC Linux. Check DMA tag fields, packed lanes, commands split across transfers and byte-exact payload forwarding.
 
           Reproduce the host checks with `python3 -m tools.check --suite runtime --cxx g++` and the PowerPC check with `bash tests/check_powerpc.sh` on Ubuntu. QEMU runs only the synthetic Linux program. Wii hardware, real games, physical controls and frame rates require separate verification.
