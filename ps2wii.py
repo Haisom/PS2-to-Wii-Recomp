@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import BinaryIO, Callable, Iterator
 
 from tools.localize import configure, msg
-from tools.overlay_elf import binary_payload
+from tools.overlay_elf import binary_payload, rename_symbols
 
 
 SECTOR_SIZE = 2048
@@ -1866,6 +1866,12 @@ def build_overlays_command(args: argparse.Namespace) -> int:
             expected_symbols: list[tuple[dict[str, object], str]] = []
             for object_number, (unit, obj, original) in enumerate(source_objects):
                 rewritten = temp / f"{object_number:03d}.o"
+                object_paths.append(rewritten)
+                expected_symbols.append((unit, private_symbols[original]))
+                isolated = rename_symbols(obj.read_bytes(), private_symbols)
+                if isolated is not None:
+                    rewritten.write_bytes(isolated)
+                    continue
                 rewrite_command = [str(objcopy)]
                 for old_symbol, new_symbol in private_symbols.items():
                     rewrite_command.extend(["--redefine-sym", f"{old_symbol}={new_symbol}"])
@@ -1875,8 +1881,6 @@ def build_overlays_command(args: argparse.Namespace) -> int:
                 if rewritten_result.returncode != 0 or not rewritten.is_file():
                     detail = (rewritten_result.stderr or rewritten_result.stdout).strip()
                     raise DiscError(f"Could not isolate body symbols for {module}[{chunk_index}]: {detail[-3000:]}")
-                object_paths.append(rewritten)
-                expected_symbols.append((unit, private_symbols[original]))
             elf_path = temp / "linked.elf"
             bin_path = temp / "linked.bin"
             command = [str(linker), "-m", "elf32ppc", "--relax", f"-Ttext=0x{address_base:08x}",
