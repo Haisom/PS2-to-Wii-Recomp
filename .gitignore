@@ -57,6 +57,7 @@ __pycache__/
 **/disc.json
 **/translation.json
 **/compile-state.json
+**/compile-progress.jsonl
 **/compile-report.json
 **/build-state.json
 **/placement-hint.json
