@@ -12,6 +12,10 @@ The project is **vibe coded**. We welcome human-written and AI-assisted contribu
 
 Use your own authorized inputs. Keep game files, firmware, extracted data, generated game code, binaries, saves, captures and private logs outside Git. The conversion path must use compiled PowerPC code. Dolphin is optional for testing generated Wii executables.
 
+## Optional AI integrations
+
+[Connect a local agent, Codex, Claude Code or another MCP client](https://github.com/Haisom/PS2-to-Wii-Recomp/wiki/AI-Integrations). The prompt interface is separate from the converter. It works without an account in local mode and never switches to a cloud model automatically.
+
 ## Support the project
 
 You can [support development on Patreon](https://www.patreon.com/c/PS2toWiiRecomp) or [contribute code, tests, and documentation](CONTRIBUTING.md).

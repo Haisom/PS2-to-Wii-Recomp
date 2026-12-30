@@ -6,5 +6,6 @@ This file summarizes third-party code present in the source tree. The applicable
 - The runtime's IPU lookup tables retain the Play! BSD-2-Clause-style notice at `third_party/ps2-native-recomp/runtime/src/ipu/NOTICE`.
 - An altered C++ implementation derived from Mark Adler's `puff.c`/`puff.h` retains the upstream distribution notice in `third_party/ps2-native-recomp/runtime/src/gs/gpu/gpu.cpp`.
 - devkitPPC and libogc are external build dependencies and are not vendored here. Their own licenses apply to those tools and libraries.
+- Optional AI integrations use the [Model Context Protocol Python SDK](https://github.com/modelcontextprotocol/python-sdk) by the MCP contributors and can connect to [HM-AI-Agent](https://github.com/Haisom/HM-AI-Agent) by Haisom and contributors. Both are external dependencies with their own licenses.
 
 The top-level MIT license applies to project-authored material only. It does not grant rights to user-supplied game images, firmware, or other external content. No such content is included in this repository.
