@@ -31,6 +31,7 @@ jobs:
           - Build the Emotion Engine (EE) translator. Compile and execute its output for a synthetic boot ELF, checking 64-bit arithmetic, conditional delay slots and returns.
           - Check module relocation, code placement and strict rejection of an unsupported IOP delay slot.
           - Validate controller profiles, diagnostic reports and the CLI translation catalog.
+          - Use synthetic checkpoint files and logs to reject corruption, a restart, missing input polls and stale pictures. No game or Dolphin session runs here.
 
           Reproduce with `python3 -m tools.check --suite converter --cxx g++`. EE code runs on the host. Build orchestration tests use stand-ins for the Wii SDK.
           SUMMARY
