@@ -177,6 +177,28 @@ static void check_color_sprites() {
         sample.scanmsk = 0;
         check(sample, true);
     }
+    v[1].z = 0;
+    for (unsigned factor : {0u, 1u, 64u, 127u, 129u, 255u}) {
+        c.alpha = 0x64 | (u64{factor} << 32);
+        check(st, factor <= 128);
+    }
+    c.alpha = 0x64 | (u64{128} << 32);
+    for (unsigned test : {0x30000u, 0x11001u, 0x35001u, 0x51001u, 0x30001u, 0x33001u}) {
+        c.test = test;
+        check(st, false);
+    }
+    c.test = 0x30000;
+    c.zbuf = u64{1} << 32;
+    check(st, true);
+    st.prim = 6;
+    c.frame = 0;
+    check(st, true);  // GS pitch zero with overlapping pages
+    st.prim |= 0x20;
+    check(st, false);
+
+    st.prim = 6 | 0x40;
+    c.frame = 511 | (3u << 16);
+    c.alpha = 0x48;
     // Unconditional depth clears. The scalar path resolves color and depth
     // independently, including their different block permutations.
     for (unsigned format : {PSMZ24, PSMZ32}) {
@@ -187,9 +209,12 @@ static void check_color_sprites() {
         v[0].x = v[0].y = 0;
         v[1].x = 128 * 16;
         v[1].y = 64 * 16;
+        // Deterministic work bound for CI. These four full pages should
+        // use at most one row lookup per page for each written buffer.
         for (auto z : {0u, 0x789abcu, 0x81234567u, 0xffffffffu}) {
             v[1].z = z;
             check(clear, true);  // full pages, wrapped depth, blend enabled
+            assert(visits <= 4);
         }
         clear.prim = 6;
         ctx.test = 0x30000;  // write both buffers
@@ -198,6 +223,13 @@ static void check_color_sprites() {
         check(clear, false);  // last color page aliases first depth page
         ctx.zbuf = 4 | (u64{format & 15u} << 24);
         check(clear, true);   // adjacent after wrap
+        assert(visits <= 8);
+        ctx.frame = 3 | (3u << 16);
+        ctx.zbuf = 511 | (u64{format & 15u} << 24);
+        check(clear, false);  // last depth page aliases first color page
+        ctx.frame = 4 | (3u << 16);
+        check(clear, true);
+        assert(visits <= 8);
         ctx.frame |= (u64{PSMCT24} << 24) | (u64{0x0f550300} << 32);
         ctx.fba = 1;
         ctx.scissor = 13u | (u64{111} << 16) | (u64{3} << 32) | (u64{51} << 48);
@@ -218,24 +250,6 @@ static void check_color_sprites() {
         ctx.test = 0x2001;
         check(clear, false);  // disabled depth, no writes
     }
-    v[1].z = 0;
-    for (unsigned factor : {0u, 1u, 64u, 127u, 129u, 255u}) {
-        c.alpha = 0x64 | (u64{factor} << 32);
-        check(st, factor <= 128);
-    }
-    c.alpha = 0x64 | (u64{128} << 32);
-    for (unsigned test : {0x30000u, 0x11001u, 0x35001u, 0x51001u, 0x30001u, 0x33001u}) {
-        c.test = test;
-        check(st, false);
-    }
-    c.test = 0x30000;
-    c.zbuf = u64{1} << 32;
-    check(st, true);
-    st.prim = 6;
-    c.frame = 0;
-    check(st, true);  // GS pitch zero with overlapping pages
-    st.prim |= 0x20;
-    check(st, false);
 }
 
 // Exercise every source byte, destination byte and supported weight in each
