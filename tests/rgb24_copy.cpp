@@ -115,6 +115,10 @@ static void check_color_sprites() {
             ctx.scissor = 3u | (u64{83} << 16) | (u64{17} << 32) | (u64{56} << 48);
             ctx.fba = 1;
             check(sample, true);
+            ctx.alpha = 0x44;
+            check(sample, true);  // use source alpha before applying FBA
+            ctx.alpha = 0x64 | (u64{63} << 32);
+            check(sample, true);
             ctx.alpha = 0x54;
             check(sample, format == PSMCT24);
         }
@@ -124,14 +128,19 @@ static void check_color_sprites() {
     v[1].a = 128;
     c.alpha = 0x44;
     check(st, true);
+    for (unsigned a : {0u, 1u, 63u, 64u, 127u, 129u, 255u}) {
+        v[1].a = a;
+        check(st, a <= 128);
+    }
     v[1].a = 127;
-    check(st, false);
     st.pabe = 1;
     check(st, true);
     st.pabe = 0;
-    for (unsigned factor : {127u, 129u}) {
+    c.alpha = 0x48;  // additive blend
+    check(st, false);
+    for (unsigned factor : {0u, 1u, 64u, 127u, 129u, 255u}) {
         c.alpha = 0x64 | (u64{factor} << 32);
-        check(st, false);
+        check(st, factor <= 128);
     }
     c.alpha = 0x64 | (u64{128} << 32);
     for (unsigned test : {0x30000u, 0x11001u, 0x35001u, 0x51001u, 0x30001u, 0x33001u}) {
@@ -146,6 +155,47 @@ static void check_color_sprites() {
     check(st, true);  // GS pitch zero with overlapping pages
     st.prim |= 0x20;
     check(st, false);
+}
+
+// Exercise every source byte, destination byte and supported weight in each
+// channel. Use different permutations so a carry or swapped lane is visible.
+static void check_blend_weights() {
+    State s{};
+    s.prim = 6 | 0x40 | 0x08;
+    s.prmodecont = s.colclamp = 1;
+    auto &c = s.ctx[0];
+    c.frame = 4u << 16;
+    c.scissor = u64{255} << 16;
+    c.test = 0x31001;
+    c.alpha = 0x44;
+    Vertex v[2]{};
+    v[1].x = 256 * 16;
+    v[1].y = 16;
+    raster::g_probe.on = false;
+    for (int weight = 0; weight <= 128; ++weight) {
+        // Independent signed reference. Integer division truncates toward
+        // zero, while the GS rounds negative differences down.
+        const auto channel = [weight](int src, int dst) -> unsigned {
+            const int product = (src - dst) * weight;
+            return dst + (product < 0 ? product - 127 : product) / 128;
+        };
+        for (unsigned src = 0; src < 256; ++src) {
+            v[1].r = src;
+            v[1].g = 255 - src;
+            v[1].b = src ^ 85;
+            v[1].a = weight;
+            for (unsigned x = 0; x < 256; ++x)
+                ps2::store(address(0, 4, x, 0), x | ((x ^ 170) << 8) | ((255 - x) << 16) | 0xf0000000u);
+            visits = 0;
+            raster::draw(s, v, 2);
+            assert(visits == 4);
+            for (unsigned x = 0; x < 256; ++x) {
+                const auto expected = channel(src, x) | (channel(255 - src, x ^ 170) << 8) |
+                                      (channel(src ^ 85, 255 - x) << 16) | (unsigned(weight) << 24);
+                assert(ps2::load<std::uint32_t>(address(0, 4, x, 0)) == expected);
+            }
+        }
+    }
 }
 
 int main() {
@@ -191,4 +241,5 @@ int main() {
     fallback([](State &, Context &, Vertex *v) { std::swap(v[0], v[1]); });
     fallback([](State &s, Context &, Vertex *) { s.prim |= 0x40; });
     fallback([](State &s, Context &, Vertex *) { s.scanmsk = 2; });
+    check_blend_weights();
 }

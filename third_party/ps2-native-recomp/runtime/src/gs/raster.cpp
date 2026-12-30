@@ -540,34 +540,11 @@ void triangle(const Setup &s, const Vertex *v) {
 }
 
 #if defined(PS2WII_WII)
-// One sprite has a single color. If no test can reject an individual
-// pixel and no depth value can change, a source-replacing blend is a fill.
-bool fill_color_sprite(const Setup &s, const Vertex &q, unsigned left, unsigned top,
-                       unsigned right, unsigned bottom) {
-    if (s.tme || s.fge || s.date || (s.zte && s.ztst != 1) ||
-        (s.fpsm != PSMCT32 && s.fpsm != PSMCT24)) return false;
-    // Alpha NEVER with FB_ONLY writes color and suppresses depth. Otherwise
-    // require a passing alpha test and disabled or masked depth writes.
-    const bool fb_only = s.ate && s.atst == 0 && s.afail == 1;
-    if (!fb_only && ((s.ate && s.atst != 1) || (s.zte && !s.zmsk))) return false;
-    if (s.abe && (!s.pabe || (q.a & 0x80))) {
-        // (Cs - Cd) * 128 / 128 + Cd == Cs, including negative differences.
-        const bool unity = s.c == 0 ? q.a == 128 : s.c == 1 ? s.fpsm == PSMCT24 : s.fix == 128;
-        if (s.a != 0 || s.b != 1 || s.d != 1 || !unity) return false;
-    }
-    const auto alpha = std::uint32_t{q.a} | (s.fba ? 0x80u : 0u);
-    const auto color = q.r | (std::uint32_t{q.g} << 8) | (std::uint32_t{q.b} << 16) | (alpha << 24);
-    const auto mask = s.fbmsk | (s.fpsm == PSMCT24 ? 0xff000000u : 0u);
-    std::uint32_t encoded, keep;
-    store(&encoded, color & ~mask);
-    store(&keep, mask);
+// A draw selects one writer before the loop so unmasked fills stay write-only.
+template <typename Write>
+void walk_color_sprite(const Setup &s, unsigned left, unsigned top, unsigned right, unsigned bottom,
+                       Write write) {
     auto *vram = memory();
-    const auto write = [&](std::uint8_t *dst) {
-        std::uint32_t old = 0;
-        if (keep) std::memcpy(&old, dst, 4);
-        const auto value = encoded | (old & keep);
-        std::memcpy(dst, &value, 4);
-    };
     // A complete 64x32 GS page covers each word exactly once. Fill it in
     // storage order. The frame base and page stride are both 8 KiB aligned.
     const bool pages = s.scanmsk < 2 && !((left | (right + 1)) & 63) && !((top | (bottom + 1)) & 31);
@@ -577,13 +554,70 @@ bool fill_color_sprite(const Setup &s, const Vertex &q, unsigned left, unsigned 
         for (unsigned x = left; x <= right;) {
             const auto page = address32_page_row(s.fbp, s.fbw, x, y, offsets) & (kMemorySize - 1);
             if (pages) {
-                for (unsigned i = 0; i < 8192; i += 4) write(vram + page + i);
+                // Two pixels per iteration amortize the loop on full pages.
+                for (unsigned i = 0; i < 8192; i += 8) {
+                    write(vram + page + i);
+                    write(vram + page + i + 4);
+                }
                 x += 64;
             } else {
                 const auto end = std::min(right, x | 63u);
                 for (; x <= end; ++x) write(vram + page + offsets[x & 63]);
             }
         }
+    }
+}
+
+// An untextured sprite has one color. With no per-pixel tests or depth
+// writes, its source contribution can be computed once for the whole draw.
+bool fill_color_sprite(const Setup &s, const Vertex &q, unsigned left, unsigned top,
+                       unsigned right, unsigned bottom) {
+    if (s.tme || s.fge || s.date || (s.zte && s.ztst != 1) ||
+        (s.fpsm != PSMCT32 && s.fpsm != PSMCT24)) return false;
+    // Alpha NEVER with FB_ONLY writes color and suppresses depth. Otherwise
+    // require a passing alpha test and disabled or masked depth writes.
+    const bool fb_only = s.ate && s.atst == 0 && s.afail == 1;
+    if (!fb_only && ((s.ate && s.atst != 1) || (s.zte && !s.zmsk))) return false;
+    unsigned factor = 128;
+    if (s.abe && (!s.pabe || (q.a & 0x80))) {
+        if (s.a != 0 || s.b != 1 || s.d != 1) return false;
+        // The destination alpha of a 24-bit target is always 128.
+        if (s.c == 1 && s.fpsm != PSMCT24) return false;
+        factor = s.c == 0 ? q.a : s.c == 1 ? 128u : s.fix;
+        if (factor > 128) return false;
+    }
+    const auto alpha = std::uint32_t{q.a} | (s.fba ? 0x80u : 0u);
+    const auto color = q.r | (std::uint32_t{q.g} << 8) | (std::uint32_t{q.b} << 16) | (alpha << 24);
+    const auto mask = s.fbmsk | (s.fpsm == PSMCT24 ? 0xff000000u : 0u);
+    std::uint32_t encoded, keep;
+    store(&encoded, color);
+    store(&keep, mask);
+    if (factor == 128) {
+        const auto fill = encoded & ~keep;
+        walk_color_sprite(s, left, top, right, bottom, [=](std::uint8_t *dst) __attribute__((always_inline)) {
+            std::uint32_t old = 0;
+            if (keep) std::memcpy(&old, dst, 4);
+            const auto value = fill | (old & keep);
+            std::memcpy(dst, &value, 4);
+        });
+    } else {
+        // ((Cs - Cd) * f >> 7) + Cd equals (Cs * f + Cd * (128 - f)) >> 7
+        // even for Cs < Cd. Each sum fits in 15 bits, so red and blue
+        // can share a multiply. The Wii sees the bytes as 0xRRGGBBAA.
+        constexpr std::uint32_t rb = 0x00ff00ffu, green = 0x0000ff00u;
+        const auto src_rb = ((encoded >> 8) & rb) * factor;
+        const auto src_g = ((encoded >> 8) & green) * factor;
+        const auto inverse = 128u - factor;
+        walk_color_sprite(s, left, top, right, bottom, [=](std::uint8_t *dst) __attribute__((always_inline)) {
+            std::uint32_t old;
+            std::memcpy(&old, dst, 4);
+            const auto dst_rgb = old >> 8;
+            const auto mixed_rb = ((src_rb + (dst_rgb & rb) * inverse) >> 7) & rb;
+            const auto mixed_g = ((src_g + (dst_rgb & green) * inverse) >> 7) & green;
+            const auto color_out = ((mixed_rb | mixed_g) << 8) | alpha;
+            const auto value = (color_out & ~keep) | (old & keep);
+            std::memcpy(dst, &value, 4);
+        });
     }
     return true;
 }
