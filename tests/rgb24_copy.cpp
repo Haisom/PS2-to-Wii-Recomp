@@ -78,6 +78,76 @@ static void compare(unsigned width, unsigned height, unsigned left, unsigned top
     ram = before;
 }
 
+static void check_color_sprites() {
+    State st{};
+    st.prmodecont = st.colclamp = 1;
+    st.prim = 6 | 0x40;
+    auto &c = st.ctx[0];
+    c.frame = 511 | (3u << 16);
+    c.scissor = (u64{191} << 16) | (u64{95} << 48);
+    c.test = 0x31001;  // alpha NEVER, FB_ONLY, depth ALWAYS
+    c.alpha = 0x64 | (u64{128} << 32);
+    Vertex v[2]{};
+    v[1].x = 128 * 16;
+    v[1].y = 64 * 16;
+    v[1].r = 37; v[1].g = 196; v[1].b = 222; v[1].a = 58;
+    const auto check = [&](const State &sample, bool fast) {
+        const auto before = ram;
+        raster::g_probe.on = true;
+        visits = 0;
+        raster::draw(sample, v, 2);
+        assert(!visits);
+        const auto expected = ram;
+        ram = before;
+        raster::g_probe.on = false;
+        raster::draw(sample, v, 2);
+        assert((visits != 0) == fast);
+        assert(ram == expected);
+        ram = before;
+    };
+    check(st, true);  // full pages wrapping past the end of VRAM
+    for (unsigned format : {PSMCT32, PSMCT24}) {
+        for (unsigned scan : {0u, 2u, 3u}) {
+            auto sample = st;
+            sample.scanmsk = scan;
+            auto &ctx = sample.ctx[0];
+            ctx.frame |= (u64{format} << 24) | (u64{0x5a0f80ff} << 32);
+            ctx.scissor = 3u | (u64{83} << 16) | (u64{17} << 32) | (u64{56} << 48);
+            ctx.fba = 1;
+            check(sample, true);
+            ctx.alpha = 0x54;
+            check(sample, format == PSMCT24);
+        }
+    }
+    std::swap(v[0].x, v[1].x);
+    v[0].y = 9;
+    v[1].a = 128;
+    c.alpha = 0x44;
+    check(st, true);
+    v[1].a = 127;
+    check(st, false);
+    st.pabe = 1;
+    check(st, true);
+    st.pabe = 0;
+    for (unsigned factor : {127u, 129u}) {
+        c.alpha = 0x64 | (u64{factor} << 32);
+        check(st, false);
+    }
+    c.alpha = 0x64 | (u64{128} << 32);
+    for (unsigned test : {0x30000u, 0x11001u, 0x35001u, 0x51001u, 0x30001u, 0x33001u}) {
+        c.test = test;
+        check(st, false);
+    }
+    c.test = 0x30000;
+    c.zbuf = u64{1} << 32;
+    check(st, true);
+    st.prim = 6;
+    c.frame = 0;
+    check(st, true);  // GS pitch zero with overlapping pages
+    st.prim |= 0x20;
+    check(st, false);
+}
+
 int main() {
     for (unsigned y = 0; y < 32; ++y)
         for (unsigned x = 0; x < 64; ++x) table[y][x] = ((x * 32 + y) ^ 731u) * 4;
@@ -86,6 +156,7 @@ int main() {
         seed = seed * 1664525u + 1013904223u;
         byte = seed >> 24;
     }
+    check_color_sprites();
     const auto keep = [](State &, Context &, Vertex *) {};
     compare(512, 448, 0, 0, 0, 8, 112, 8, true, keep); // adjacent surfaces, rounding corrections
     compare(128, 64, 64, 32, 17, 2, 503, 3, true, keep); // ends at the VRAM boundary
