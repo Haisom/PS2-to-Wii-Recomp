@@ -22,20 +22,24 @@ std::uint32_t address32_page_row(std::uint32_t bp, std::uint32_t bw, std::uint32
 }
 
 // Independent per-pixel lookup with a nonlinear permutation in each page.
-static auto *address(unsigned bp, unsigned bw, unsigned x, unsigned y) {
+static auto *address(unsigned bp, unsigned bw, unsigned x, unsigned y, bool depth = false) {
     const auto page = (y >> 5) * std::max(1u, bw) + (x >> 6);
-    const auto slot = ((x & 63) * 32 + (y & 31)) ^ 731;
+    auto slot = ((x & 63) * 32 + (y & 31)) ^ 731;
+    // The depth page reverses the order of the four 2 KiB groups.
+    if (depth) slot = (3 - slot / 512) * 512 + slot % 512;
     return ram.data() + ((bp * 256 + page * 8192 + slot * 4) % kMemorySize);
 }
 
 std::uint32_t read_pixel(std::uint32_t fmt, std::uint32_t bp, std::uint32_t bw, std::uint32_t x, std::uint32_t y) {
-    const auto word = load<std::uint32_t>(address(bp, bw, x, y));
-    return fmt == PSMCT24 ? word & 0xffffffu : word;
+    const auto word = load<std::uint32_t>(address(bp, bw, x, y, fmt == PSMZ24 || fmt == PSMZ32));
+    return fmt == PSMCT24 || fmt == PSMZ24 ? word & 0xffffffu : word;
 }
 
-void write_pixel(std::uint32_t, std::uint32_t bp, std::uint32_t bw, std::uint32_t x, std::uint32_t y,
+void write_pixel(std::uint32_t fmt, std::uint32_t bp, std::uint32_t bw, std::uint32_t x, std::uint32_t y,
                  std::uint32_t value) {
-    store(address(bp, bw, x, y), value);
+    auto *dst = address(bp, bw, x, y, fmt == PSMZ24 || fmt == PSMZ32);
+    if (fmt == PSMZ24) value = (value & 0xffffffu) | (load<std::uint32_t>(dst) & 0xff000000u);
+    store(dst, value);
 }
 }  // namespace ps2::gs
 
@@ -138,6 +142,42 @@ static void check_color_sprites() {
     st.pabe = 0;
     c.alpha = 0x48;  // additive blend
     check(st, false);
+    for (unsigned format : {PSMZ24, PSMZ32}) {
+        State sample = st;
+        auto &ctx = sample.ctx[0];
+        ctx.zbuf = 10 | (u64{format & 15u} << 24);
+        v[1].z = 0x789abc;
+        // Less than, equal to and greater than the incoming depth.
+        for (unsigned x = 0; x < 128; ++x)
+            write_pixel(format, 10 * 32, 3, x, 1, v[1].z + x % 3 - 1);
+        ctx.test = 0x51001;  // FB_ONLY and GEQUAL
+        check(sample, true);
+        ctx.test = 0x71001;  // FB_ONLY and GREATER
+        check(sample, true);
+        v[1].z = 0;
+        check(sample, false);  // GREATER can never pass, no page reads
+        v[1].z = 0x87345678;
+        ctx.test = 0x50000;
+        check(sample, false);  // enabled depth writes
+        ctx.zbuf |= u64{1} << 32;
+        check(sample, true);
+        ctx.alpha = 0x58;
+        check(sample, false);  // variable destination alpha
+        ctx.frame |= (u64{PSMCT24} << 24) | (u64{0x3f7040a1} << 32);
+        ctx.fba = 1;
+        check(sample, true);
+        ctx.alpha = 0x68 | (u64{255} << 32);
+        sample.colclamp = 0;
+        sample.scanmsk = 2;
+        check(sample, true);
+        // Shared color and depth pages, wrapping at the end of memory.
+        ctx.zbuf = 511 | (u64{format & 15u} << 24) | (u64{1} << 32);
+        ctx.frame = 511 | (3u << 16);
+        ctx.test = 0x70000;
+        sample.scanmsk = 0;
+        check(sample, true);
+    }
+    v[1].z = 0;
     for (unsigned factor : {0u, 1u, 64u, 127u, 129u, 255u}) {
         c.alpha = 0x64 | (u64{factor} << 32);
         check(st, factor <= 128);
