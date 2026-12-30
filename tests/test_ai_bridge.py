@@ -92,3 +92,16 @@ class BridgeTests(unittest.TestCase):
                       ["--local-port", "8080", "--model", "m", "--hm-agent", "hm_connector.py"]):
             with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
                 bridge.arguments(["--json", *flags])
+
+    def test_renamed_agent_and_legacy_entry_points(self):
+        with tempfile.TemporaryDirectory() as temp:
+            for name in ("haisom_connector.py", "hm_connector.py"):
+                worker = Path(temp) / name
+                worker.touch()
+                for flag in ("--haisom-agent", "--hm-agent"):
+                    args = bridge.arguments(["--stdio", flag, str(worker), "--workspace", temp])
+                    self.assertEqual(args.hm_agent, worker.resolve())
+            other = Path(temp) / "main.py"
+            other.touch()
+            with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+                bridge.arguments(["--stdio", "--haisom-agent", str(other), "--workspace", temp])
