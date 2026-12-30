@@ -1,4 +1,7 @@
 #include "raster.hpp"
+#if defined(PS2WII_WII)
+#include "ps2/memory.hpp"
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -537,6 +540,54 @@ void triangle(const Setup &s, const Vertex *v) {
 }
 
 #if defined(PS2WII_WII)
+// One sprite has a single color. If no test can reject an individual
+// pixel and no depth value can change, a source-replacing blend is a fill.
+bool fill_color_sprite(const Setup &s, const Vertex &q, unsigned left, unsigned top,
+                       unsigned right, unsigned bottom) {
+    if (s.tme || s.fge || s.date || (s.zte && s.ztst != 1) ||
+        (s.fpsm != PSMCT32 && s.fpsm != PSMCT24)) return false;
+    // Alpha NEVER with FB_ONLY writes color and suppresses depth. Otherwise
+    // require a passing alpha test and disabled or masked depth writes.
+    const bool fb_only = s.ate && s.atst == 0 && s.afail == 1;
+    if (!fb_only && ((s.ate && s.atst != 1) || (s.zte && !s.zmsk))) return false;
+    if (s.abe && (!s.pabe || (q.a & 0x80))) {
+        // (Cs - Cd) * 128 / 128 + Cd == Cs, including negative differences.
+        const bool unity = s.c == 0 ? q.a == 128 : s.c == 1 ? s.fpsm == PSMCT24 : s.fix == 128;
+        if (s.a != 0 || s.b != 1 || s.d != 1 || !unity) return false;
+    }
+    const auto alpha = std::uint32_t{q.a} | (s.fba ? 0x80u : 0u);
+    const auto color = q.r | (std::uint32_t{q.g} << 8) | (std::uint32_t{q.b} << 16) | (alpha << 24);
+    const auto mask = s.fbmsk | (s.fpsm == PSMCT24 ? 0xff000000u : 0u);
+    std::uint32_t encoded, keep;
+    store(&encoded, color & ~mask);
+    store(&keep, mask);
+    auto *vram = memory();
+    const auto write = [&](std::uint8_t *dst) {
+        std::uint32_t old = 0;
+        if (keep) std::memcpy(&old, dst, 4);
+        const auto value = encoded | (old & keep);
+        std::memcpy(dst, &value, 4);
+    };
+    // A complete 64x32 GS page covers each word exactly once. Fill it in
+    // storage order. The frame base and page stride are both 8 KiB aligned.
+    const bool pages = s.scanmsk < 2 && !((left | (right + 1)) & 63) && !((top | (bottom + 1)) & 31);
+    const std::uint32_t *offsets;
+    for (unsigned y = top; y <= bottom; y += pages ? 32 : 1) {
+        if ((s.scanmsk == 2 && !(y & 1)) || (s.scanmsk == 3 && (y & 1))) continue;
+        for (unsigned x = left; x <= right;) {
+            const auto page = address32_page_row(s.fbp, s.fbw, x, y, offsets) & (kMemorySize - 1);
+            if (pages) {
+                for (unsigned i = 0; i < 8192; i += 4) write(vram + page + i);
+                x += 64;
+            } else {
+                const auto end = std::min(right, x | 63u);
+                for (; x <= end; ++x) write(vram + page + offsets[x & 63]);
+            }
+        }
+    }
+    return true;
+}
+
 // PSMCT24 has the same pixel permutation in every 64x32 GS page. Move
 // complete pages in storage order, preserving the destination's extra byte.
 bool copy_rgb24_pages(const Setup &s, const Vertex &p, const Vertex &q,
@@ -610,6 +661,7 @@ void sprite(const Setup &s, const Vertex *v) {
     const int maxy = std::min(s.scay1, static_cast<int>(std::ceil(bottom)) - 1);
     if (minx > maxx || miny > maxy) return;
 #if defined(PS2WII_WII)
+    if (!g_probe.on && fill_color_sprite(s, q, minx, miny, maxx, maxy)) return;
     if (s.tme && !g_probe.on &&
         copy_rgb24_pages(s, p, q, minx, miny, maxx - minx + 1, maxy - miny + 1)) return;
 #endif
