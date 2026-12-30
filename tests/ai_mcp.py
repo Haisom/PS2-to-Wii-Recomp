@@ -31,7 +31,7 @@ async def verify(*args, sampling=False):
             tools = await client.list_tools()
             names = {t.name for t in tools.tools}
             expected = {"prepare_review"}
-            if "--hm-agent" in args:
+            if "--haisom-agent" in args:
                 expected.add("ask_local_agent")
             if "--allow-client" in args:
                 expected.add("ask_client_model")
@@ -55,9 +55,9 @@ async def main():
     await verify()
     await verify("--allow-client")
     with tempfile.TemporaryDirectory() as root:
-        worker = Path(root) / "hm_connector.py"
+        worker = Path(root) / "haisom_connector.py"
         worker.write_text("""print('{"ok":true,"result":"local reply"}')\n""")
-        await verify("--allow-client", "--hm-agent", str(worker), "--workspace", root, sampling=True)
+        await verify("--allow-client", "--haisom-agent", str(worker), "--workspace", root, sampling=True)
     print("Verified MCP prompt retrieval, local delegation and optional client sampling.")
 
 

@@ -140,9 +140,10 @@ def arguments(argv):
     mode.add_argument("--stdio", action="store_true", help="Serve the optional MCP interface on stdin/stdout")
     mode.add_argument("--json", action="store_true", help="Read one JSON request on stdin and exit")
     local = parser.add_mutually_exclusive_group()
-    local.add_argument("--hm-agent", type=Path, help="Trusted local HM-AI-Agent hm_connector.py")
+    local.add_argument("--haisom-agent", "--hm-agent", dest="hm_agent", type=Path,
+                       help="Trusted local hAIsom-Agent haisom_connector.py (legacy hm_connector.py accepted)")
     local.add_argument("--local-port", type=int, help="Local chat completions server on 127.0.0.1")
-    parser.add_argument("--workspace", type=Path, help="Local project root for HM-AI-Agent")
+    parser.add_argument("--workspace", type=Path, help="Local project root for hAIsom-Agent")
     parser.add_argument("--model", help="Model served by the local HTTP endpoint")
     parser.add_argument("--allow-client", action="store_true", help="Expose an opt-in MCP client sampling tool")
     args = parser.parse_args(argv)
@@ -153,11 +154,11 @@ def arguments(argv):
     if args.local_port is not None and not (1 <= args.local_port <= 65535 and args.model.strip()):
         parser.error("Choose a local port between 1 and 65535 and a model name.")
     if bool(args.hm_agent) != bool(args.workspace):
-        parser.error("Use --hm-agent with --workspace.")
+        parser.error("Use --haisom-agent with --workspace.")
     if args.hm_agent:
-        if (args.hm_agent.name != "hm_connector.py" or not args.hm_agent.is_file()
+        if (args.hm_agent.name not in {"haisom_connector.py", "hm_connector.py"} or not args.hm_agent.is_file()
                 or not args.workspace.is_dir()):
-            parser.error("Expected a trusted hm_connector.py and an existing project root.")
+            parser.error("Expected a trusted hAIsom connector and an existing project root.")
         args.hm_agent, args.workspace = args.hm_agent.resolve(), args.workspace.resolve()
     return args
 
