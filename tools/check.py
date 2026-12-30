@@ -74,6 +74,9 @@ def runtime_checks(run, temp, cxx):
         extra = []
         if source.stem == "iop_execution":
             extra = ["-I", native / "include", "-I", native / "src", *generated_iop(run, temp)]
+        if source.stem == "rgb24_copy":
+            extra = ["-DPS2WII_WII=1", "-I", native / "include", "-I", native / "src",
+                     native / "src/gs/raster.cpp"]
         if source.stem == "vu_wrap":
             recomp = native.parent / "recomp"
             extra = ["-I", native / "include", "-I", native / "src", "-I", recomp,

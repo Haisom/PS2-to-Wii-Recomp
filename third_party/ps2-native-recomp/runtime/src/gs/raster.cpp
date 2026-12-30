@@ -521,6 +521,68 @@ void triangle(const Setup &s, const Vertex *v) {
     }
 }
 
+#if defined(PS2WII_WII)
+// PSMCT24 has the same pixel permutation in every 64x32 GS page. Move
+// complete pages in storage order, preserving the destination's extra byte.
+bool copy_rgb24_pages(const Setup &s, const Vertex &p, const Vertex &q,
+                      unsigned left, unsigned top, unsigned width, unsigned height) {
+    if (s.tpsm != PSMCT24 || s.fpsm != PSMCT24 || (s.fbmsk & 0xffffffu) ||
+        !s.fst || s.mip || s.bilinear || s.wms >= 2 || s.wmt >= 2 ||
+        s.fge || s.abe || s.ate || s.date || s.scanmsk >= 2 ||
+        (s.zte && (!s.zmsk || s.ztst != 1))) return false;
+    const bool unity = s.tfx == 0 && q.r == 128 && q.g == 128 && q.b == 128;
+    if (s.tfx != 1 && !unity) return false;
+
+    // Require an unclipped, forward, 1:1 rectangle from the texture origin.
+    // Power-of-two width makes the scalar horizontal interpolation exact.
+    if (((left | width) & 63u) || ((top | height) & 31u) || (width & (width - 1)) ||
+        width > (1u << s.tw) || height > (1u << s.th) ||
+        p.x != s.ofx + left * 16 || p.y != s.ofy + top * 16 ||
+        q.x != p.x + width * 16 || q.y != p.y + height * 16 ||
+        p.u || p.v || q.u != width * 16 || q.v != height * 16) return false;
+
+    // Reject feedback, overlapping rows and any access that could wrap.
+    const unsigned tex = s.tbp * 256u, frame = s.fbp * 256u;
+    const unsigned tex_end = tex + (height / 32) * s.tbw * 8192u;
+    const unsigned frame_end = frame + ((top + height) / 32) * s.fbw * 8192u;
+    if (width > s.tbw * 64 || left + width > s.fbw * 64 ||
+        tex_end > kMemorySize || frame_end > kMemorySize ||
+        (tex < frame_end && frame < tex_end)) return false;
+
+    auto *vram = memory();
+    const auto copy_word = [](std::uint8_t *dst, const std::uint8_t *src) {
+        std::uint32_t a, b;
+        std::memcpy(&a, src, 4);
+        std::memcpy(&b, dst, 4);
+        // The Wii sees the high guest byte in the native low byte.
+        b = (a & 0xffffff00u) | (b & 0xffu);
+        std::memcpy(dst, &b, 4);
+    };
+    for (unsigned y = 0; y < height; y += 32) {
+        const std::uint32_t *unused;
+        const auto *src = vram + address32_page_row(s.tbp, s.tbw, 0, y, unused);
+        auto *dst = vram + address32_page_row(s.fbp, s.fbw, left, top + y, unused);
+        for (unsigned i = 0; i < width * 32 * 4; i += 4) copy_word(dst + i, src + i);
+    }
+    // For heights such as 448 the original division and multiplication
+    // sometimes round down one row. Revisit just those rows in pixel order.
+    if (height & (height - 1)) {
+        for (unsigned y = 0; y < height; ++y) {
+            const auto sy = static_cast<unsigned>(float(height) * (float(y) / float(height)));
+            if (sy == y) continue;
+            const std::uint32_t *in, *out;
+            const auto *src = vram + address32_page_row(s.tbp, s.tbw, 0, sy, in);
+            auto *dst = vram + address32_page_row(s.fbp, s.fbw, left, top + y, out);
+            for (unsigned x = 0; x < width; ++x) {
+                const auto page = (x / 64) * 8192u;
+                copy_word(dst + page + out[x % 64], src + page + in[x % 64]);
+            }
+        }
+    }
+    return true;
+}
+#endif
+
 void sprite(const Setup &s, const Vertex *v) {
     const Vertex &p = v[0], &q = v[1];
     const float x0 = (static_cast<float>(p.x) - static_cast<float>(s.ofx)) / 16.0f, y0 = (static_cast<float>(p.y) - static_cast<float>(s.ofy)) / 16.0f;
@@ -532,6 +594,10 @@ void sprite(const Setup &s, const Vertex *v) {
     const int miny = std::max(s.scay0, static_cast<int>(std::ceil(top)));
     const int maxy = std::min(s.scay1, static_cast<int>(std::ceil(bottom)) - 1);
     if (minx > maxx || miny > maxy) return;
+#if defined(PS2WII_WII)
+    if (s.tme && !g_probe.on &&
+        copy_rgb24_pages(s, p, q, minx, miny, maxx - minx + 1, maxy - miny + 1)) return;
+#endif
     const float dx = x1 - x0, dy = y1 - y0;
     Attr at = b;
     for (int y = miny; y <= maxy; ++y) {
