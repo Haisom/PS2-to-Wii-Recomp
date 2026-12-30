@@ -153,13 +153,28 @@ std::uint32_t sample_with(const Setup &s, float u, float v, bool bilinear) {
     v -= 0.5f;
     const int x0 = static_cast<int>(std::floor(u)), y0 = static_cast<int>(std::floor(v));
     const float fx = u - static_cast<float>(x0), fy = v - static_cast<float>(y0);
-    const std::uint32_t c00 = fetch(s, x0, y0), c10 = fetch(s, x0 + 1, y0), c01 = fetch(s, x0, y0 + 1), c11 = fetch(s, x0 + 1, y0 + 1);
+    const std::uint32_t c00 = fetch(s, x0, y0);
+#if defined(PS2WII_WII)
+    // Leave the complete four-tap reference available to the tracing path.
+    if (!g_probe.on && (fx == 0 || fy == 0)) {
+        if (fx == 0 && fy == 0) return c00;
+        const auto other = fx == 0 ? fetch(s, x0, y0 + 1) : fetch(s, x0 + 1, y0);
+        return other == c00 ? c00 : blend_levels(c00, other, fx == 0 ? fy : fx);
+    }
+#endif
+    const std::uint32_t c10 = fetch(s, x0 + 1, y0), c01 = fetch(s, x0, y0 + 1), c11 = fetch(s, x0 + 1, y0 + 1);
     std::uint32_t out = 0;
+#if defined(PS2WII_WII)
+    if (!g_probe.on && c00 == c10 && c00 == c01 && c00 == c11) return c00;
+#endif
     for (int ch = 0; ch < 32; ch += 8) {
         const float a = static_cast<float>((c00 >> ch) & 0xFFu), b = static_cast<float>((c10 >> ch) & 0xFFu);
         const float c = static_cast<float>((c01 >> ch) & 0xFFu), d = static_cast<float>((c11 >> ch) & 0xFFu);
         const float top = a + (b - a) * fx, bottom = c + (d - c) * fx;
-        out |= static_cast<std::uint32_t>(std::clamp(top + (bottom - top) * fy + 0.5f, 0.0f, 255.0f)) << ch;
+        // Both weights are in [0, 1] and the endpoints are bytes. Even
+        // with float rounding, adding half a unit keeps the result in
+        // [0, 256). Convert through signed int for the Wii's fctiwz.
+        out |= static_cast<std::uint32_t>(static_cast<int>(top + (bottom - top) * fy + 0.5f)) << ch;
     }
     return out;
 }
