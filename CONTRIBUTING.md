@@ -2,7 +2,9 @@
 
 Contributions to the converter software are welcome. Start with a focused issue or pull request describing the code path, format, or Wii service being changed and the evidence used to check it.
 
-The project is **vibe coded**. We welcome fully human-written code, AI-assisted work and a mix of both. Using AI is optional. Whichever tools you use, explain the change, review the code you submit and say which checks you ran and what remains unverified.
+We welcome fully human-written code, AI-assisted work, and changes drafted by AI agents. Using AI is optional. **Vibe coded** describes how the maintainer works with agents. It says nothing about who wrote any particular contribution.
+
+Review the changes you submit, credit the original authors and sources, and explain what you tested and what remains unverified. Distinguish automated checks and AI review from independent human review. A merged pull request can pass the required checks without a separate human approval.
 
 The [glossary](https://github.com/Haisom/PS2-to-Wii-Recomp/wiki/Glossary) explains our terminology. When introducing a term in public documentation, add a short definition using the spelling people will see in the tool or report.
 
