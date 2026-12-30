@@ -541,8 +541,8 @@ void triangle(const Setup &s, const Vertex *v) {
 
 #if defined(PS2WII_WII)
 // A draw selects one writer before the loop so unmasked fills stay write-only.
-template <typename Write>
-void walk_color_sprite(const Setup &s, unsigned left, unsigned top, unsigned right, unsigned bottom,
+template <bool Depth = false, typename Write>
+void walk_sprite(const Setup &s, unsigned left, unsigned top, unsigned right, unsigned bottom,
                        Write write) {
     auto *vram = memory();
     // A complete 64x32 GS page covers each word exactly once. Fill it in
@@ -552,7 +552,7 @@ void walk_color_sprite(const Setup &s, unsigned left, unsigned top, unsigned rig
     for (unsigned y = top; y <= bottom; y += pages ? 32 : 1) {
         if ((s.scanmsk == 2 && !(y & 1)) || (s.scanmsk == 3 && (y & 1))) continue;
         for (unsigned x = left; x <= right;) {
-            const auto page = address32_page_row(s.fbp, s.fbw, x, y, offsets) & (kMemorySize - 1);
+            const auto page = address32_page_row(Depth ? s.zbp : s.fbp, s.fbw, x, y, offsets) & (kMemorySize - 1);
             if (pages) {
                 // Two pixels per iteration amortize the loop on full pages.
                 for (unsigned i = 0; i < 8192; i += 8) {
@@ -562,7 +562,8 @@ void walk_color_sprite(const Setup &s, unsigned left, unsigned top, unsigned rig
                 x += 64;
             } else {
                 const auto end = std::min(right, x | 63u);
-                for (; x <= end; ++x) write(vram + page + offsets[x & 63]);
+                // Z32/Z24 reverse the four 2 KiB groups within a color page.
+                for (; x <= end; ++x) write(vram + page + (offsets[x & 63] ^ (Depth ? 0x1800u : 0u)));
             }
         }
     }
@@ -615,16 +616,50 @@ bool add_depth_sprite(const Setup &s, const Vertex &q, unsigned left, unsigned t
     return true;
 }
 
-// An untextured sprite has one color. With no per-pixel tests or depth
-// writes, its source contribution can be computed once for the whole draw.
+// Value and mask are already encoded in GS byte order.
+template <bool Depth>
+void fill_sprite_words(const Setup &s, unsigned left, unsigned top, unsigned right, unsigned bottom,
+                       std::uint32_t encoded, std::uint32_t keep) {
+    const auto fill = encoded & ~keep;
+    walk_sprite<Depth>(s, left, top, right, bottom, [=](std::uint8_t *dst) __attribute__((always_inline)) {
+        std::uint32_t old = 0;
+        if (keep) std::memcpy(&old, dst, 4);
+        const auto value = fill | (old & keep);
+        std::memcpy(dst, &value, 4);
+    });
+}
+
+// Separate color and depth passes are safe only for disjoint storage.
+// Bound each rectangle by its first and last 8 KiB page, including pitch
+// gaps, then check both distances around the VRAM ring.
+bool separate_pages(const Setup &s, unsigned left, unsigned top, unsigned right, unsigned bottom) {
+    const auto span = (bottom / 32 - top / 32) * std::max(1u, s.fbw) + right / 64 - left / 64 + 1;
+    const auto distance = (std::max(s.fbp, s.zbp) - std::min(s.fbp, s.zbp)) / 32;
+    return span <= distance && span <= kMemorySize / 8192 - distance;
+}
+
+// An untextured sprite has one color and one depth. Decide which buffers
+// can be cleared before touching either of them.
 bool fill_color_sprite(const Setup &s, const Vertex &q, unsigned left, unsigned top,
                        unsigned right, unsigned bottom) {
     if (s.tme || s.fge || s.date || (s.zte && s.ztst != 1) ||
         (s.fpsm != PSMCT32 && s.fpsm != PSMCT24)) return false;
-    // Alpha NEVER with FB_ONLY writes color and suppresses depth. Otherwise
-    // require a passing alpha test and disabled or masked depth writes.
-    const bool fb_only = s.ate && s.atst == 0 && s.afail == 1;
-    if (!fb_only && ((s.ate && s.atst != 1) || (s.zte && !s.zmsk))) return false;
+    const bool never = s.ate && s.atst == 0;
+    const bool fb_only = never && s.afail == 1;
+    const bool z_only = never && s.afail == 2;
+    if (s.ate && s.atst != 1 && !fb_only && !z_only) return false;
+    if (s.zte && !s.zmsk && !fb_only) {
+        if (s.zpsm != PSMZ24 && s.zpsm != PSMZ32) return false;
+        // Blended colors can still require the scalar path. Never clear
+        // depth speculatively before a possible fallback.
+        if (!z_only && (s.abe || !separate_pages(s, left, top, right, bottom))) return false;
+        const auto limit = z_max(s.zpsm);
+        std::uint32_t depth, preserve;
+        store(&depth, std::min(q.z, limit));
+        store(&preserve, ~limit);
+        fill_sprite_words<true>(s, left, top, right, bottom, depth, preserve);
+    }
+    if (z_only) return true;
     unsigned factor = 128;
     if (s.abe && (!s.pabe || (q.a & 0x80))) {
         if (s.a != 0 || s.b != 1 || s.d != 1) return false;
@@ -640,13 +675,7 @@ bool fill_color_sprite(const Setup &s, const Vertex &q, unsigned left, unsigned 
     store(&encoded, color);
     store(&keep, mask);
     if (factor == 128) {
-        const auto fill = encoded & ~keep;
-        walk_color_sprite(s, left, top, right, bottom, [=](std::uint8_t *dst) __attribute__((always_inline)) {
-            std::uint32_t old = 0;
-            if (keep) std::memcpy(&old, dst, 4);
-            const auto value = fill | (old & keep);
-            std::memcpy(dst, &value, 4);
-        });
+        fill_sprite_words<false>(s, left, top, right, bottom, encoded, keep);
     } else {
         // ((Cs - Cd) * f >> 7) + Cd equals (Cs * f + Cd * (128 - f)) >> 7
         // even for Cs < Cd. Each sum fits in 15 bits, so red and blue
@@ -655,7 +684,7 @@ bool fill_color_sprite(const Setup &s, const Vertex &q, unsigned left, unsigned 
         const auto src_rb = ((encoded >> 8) & rb) * factor;
         const auto src_g = ((encoded >> 8) & green) * factor;
         const auto inverse = 128u - factor;
-        walk_color_sprite(s, left, top, right, bottom, [=](std::uint8_t *dst) __attribute__((always_inline)) {
+        walk_sprite(s, left, top, right, bottom, [=](std::uint8_t *dst) __attribute__((always_inline)) {
             std::uint32_t old;
             std::memcpy(&old, dst, 4);
             const auto dst_rgb = old >> 8;
