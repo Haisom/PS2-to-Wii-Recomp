@@ -568,6 +568,53 @@ void walk_color_sprite(const Setup &s, unsigned left, unsigned top, unsigned rig
     }
 }
 
+// Source plus destination with a read-only depth test. Preserve raster
+// order even when framebuffer writes can change later depth samples.
+bool add_depth_sprite(const Setup &s, const Vertex &q, unsigned left, unsigned top,
+                      unsigned right, unsigned bottom) {
+    if (!s.zte || s.ztst < 2 || !s.abe || s.tme || s.fge || s.date ||
+        s.a != 0 || s.b != 2 || s.d != 1 || (s.pabe && !(q.a & 0x80)) ||
+        (s.c == 1 && s.fpsm != PSMCT24) ||
+        (s.fpsm != PSMCT32 && s.fpsm != PSMCT24) ||
+        (s.zpsm != PSMZ32 && s.zpsm != PSMZ24)) return false;
+    const bool fb_only = s.ate && s.atst == 0 && s.afail == 1;
+    if (!fb_only && (!s.zmsk || (s.ate && s.atst != 1))) return false;
+    const unsigned factor = s.c == 0 ? q.a : s.c == 1 ? 128u : s.fix;
+    const unsigned red = (q.r * factor) >> 7, green = (q.g * factor) >> 7, blue = (q.b * factor) >> 7;
+    const auto alpha = std::uint32_t{q.a} | (s.fba ? 0x80u : 0u);
+    const auto mask = s.fbmsk | (s.fpsm == PSMCT24 ? 0xff000000u : 0u);
+    const auto zmask = z_max(s.zpsm);
+    const auto z = std::min(q.z, zmask);
+    if (!z && s.ztst == 3) return true;
+    const auto limit = z - (s.ztst == 3);
+    const auto add = [&](unsigned dst, unsigned src) {
+        const unsigned sum = dst + src;
+        return s.colclamp ? std::min(255u, sum) : (sum & 255u);
+    };
+    auto *vram = memory();
+    const std::uint32_t *offsets;
+    for (unsigned y = top; y <= bottom; ++y) {
+        if ((s.scanmsk == 2 && !(y & 1)) || (s.scanmsk == 3 && (y & 1))) continue;
+        for (unsigned x = left; x <= right;) {
+            const auto page = address32_page_row(s.fbp, s.fbw, x, y, offsets);
+            auto *color = vram + (page & (kMemorySize - 1));
+            const auto *depth = vram + ((page + (s.zbp - s.fbp) * 256u) & (kMemorySize - 1));
+            const auto end = std::min(right, x | 63u);
+            for (; x <= end; ++x) {
+                const auto offset = offsets[x & 63];
+                // In gs.cpp kBlockZ32 differs from kBlock32 by XOR 24.
+                // Each block is 256 bytes and both tables use the same columns.
+                if ((load<std::uint32_t>(depth + (offset ^ 0x1800u)) & zmask) > limit) continue;
+                const auto old = load<std::uint32_t>(color + offset);
+                const auto rgb = add(old & 255, red) | (add((old >> 8) & 255, green) << 8) |
+                                 (add((old >> 16) & 255, blue) << 16);
+                store(color + offset, ((rgb | (alpha << 24)) & ~mask) | (old & mask));
+            }
+        }
+    }
+    return true;
+}
+
 // An untextured sprite has one color. With no per-pixel tests or depth
 // writes, its source contribution can be computed once for the whole draw.
 bool fill_color_sprite(const Setup &s, const Vertex &q, unsigned left, unsigned top,
@@ -695,7 +742,8 @@ void sprite(const Setup &s, const Vertex *v) {
     const int maxy = std::min(s.scay1, static_cast<int>(std::ceil(bottom)) - 1);
     if (minx > maxx || miny > maxy) return;
 #if defined(PS2WII_WII)
-    if (!g_probe.on && fill_color_sprite(s, q, minx, miny, maxx, maxy)) return;
+    if (!g_probe.on && (fill_color_sprite(s, q, minx, miny, maxx, maxy) ||
+                       add_depth_sprite(s, q, minx, miny, maxx, maxy))) return;
     if (s.tme && !g_probe.on &&
         copy_rgb24_pages(s, p, q, minx, miny, maxx - minx + 1, maxy - miny + 1)) return;
 #endif
