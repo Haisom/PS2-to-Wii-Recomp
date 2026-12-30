@@ -177,6 +177,47 @@ static void check_color_sprites() {
         sample.scanmsk = 0;
         check(sample, true);
     }
+    // Unconditional depth clears. The scalar path resolves color and depth
+    // independently, including their different block permutations.
+    for (unsigned format : {PSMZ24, PSMZ32}) {
+        State clear = st;
+        auto &ctx = clear.ctx[0];
+        ctx.test = 0x32001;  // alpha NEVER, ZB_ONLY, depth ALWAYS
+        ctx.zbuf = 511 | (u64{format & 15u} << 24);
+        v[0].x = v[0].y = 0;
+        v[1].x = 128 * 16;
+        v[1].y = 64 * 16;
+        for (auto z : {0u, 0x789abcu, 0x81234567u, 0xffffffffu}) {
+            v[1].z = z;
+            check(clear, true);  // full pages, wrapped depth, blend enabled
+        }
+        clear.prim = 6;
+        ctx.test = 0x30000;  // write both buffers
+        check(clear, false);  // identical bases
+        ctx.zbuf = 3 | (u64{format & 15u} << 24);
+        check(clear, false);  // last color page aliases first depth page
+        ctx.zbuf = 4 | (u64{format & 15u} << 24);
+        check(clear, true);   // adjacent after wrap
+        ctx.frame |= (u64{PSMCT24} << 24) | (u64{0x0f550300} << 32);
+        ctx.fba = 1;
+        ctx.scissor = 13u | (u64{111} << 16) | (u64{3} << 32) | (u64{51} << 48);
+        for (unsigned scan : {0u, 2u, 3u}) {
+            clear.scanmsk = scan;
+            ctx.test = 0x30003;  // both tests always pass
+            check(clear, true);
+            ctx.test = 0x32001;
+            check(clear, true);
+        }
+        ctx.test |= 0x4000;
+        check(clear, false);  // destination alpha test
+        ctx.test = 0x52001;
+        check(clear, false);  // conditional depth
+        ctx.test = 0x32001;
+        ctx.zbuf |= u64{1} << 32;
+        check(clear, false);  // masked depth, no writes
+        ctx.test = 0x2001;
+        check(clear, false);  // disabled depth, no writes
+    }
     v[1].z = 0;
     for (unsigned factor : {0u, 1u, 64u, 127u, 129u, 255u}) {
         c.alpha = 0x64 | (u64{factor} << 32);
