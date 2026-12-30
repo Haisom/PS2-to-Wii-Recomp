@@ -1,0 +1,2 @@
+# Optional MCP interface only. The converter and JSON interface use no AI SDK.
+mcp==1.30.0

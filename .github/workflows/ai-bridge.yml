@@ -1,0 +1,32 @@
+name: Optional AI prompt exchange
+
+on:
+  push:
+    branches: [main]
+    paths: &integration_paths
+      - "tools/ai_bridge.py"
+      - "tools/requirements-mcp.txt"
+      - "tests/ai_mcp.py"
+      - ".github/workflows/ai-bridge.yml"
+  pull_request:
+    paths: *integration_paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  mcp:
+    name: Verify MCP prompt delivery and local delegation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test the stdio protocol with a synthetic client and worker
+        run: |
+          python3 -m venv "$RUNNER_TEMP/mcp"
+          python="$RUNNER_TEMP/mcp/bin/python"
+          "$python" -m pip install --only-binary=:all: -r tools/requirements-mcp.txt
+          "$python" -I -B tests/ai_mcp.py
