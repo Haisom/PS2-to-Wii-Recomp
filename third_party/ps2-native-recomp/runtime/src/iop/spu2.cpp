@@ -145,7 +145,24 @@ struct Core {
     std::uint32_t statx_settling = 0;
 };
 
+#if defined(PS2_GUEST_MEMORY_EXTERNAL)
+}  // namespace
+}  // namespace ps2::iop::spu2
+// (the port places the SPU2's memory beside the guest's others, zeroed before boot: wii/host/guest_mem_wii.c)
+extern "C" std::uint16_t ps2_spu2_ram[];
+namespace ps2::iop::spu2 {
+namespace {
+struct RamWords {
+    std::uint16_t &operator[](std::size_t i) const { return ps2_spu2_ram[i]; }
+    std::uint16_t *data() const { return ps2_spu2_ram; }
+    std::uint16_t *begin() const { return ps2_spu2_ram; }
+    std::uint16_t *end() const { return ps2_spu2_ram + kRamWords; }
+    std::size_t size() const { return kRamWords; }
+};
+const RamWords g_ram;
+#else
 std::vector<std::uint16_t> g_ram(kRamWords);
+#endif
 Core g_cores[2];
 bool g_block_end[2][24][2];
 
@@ -1800,7 +1817,16 @@ namespace ps2::iop::spu2 {
 
 void state(ps2::state::Stream &s) {
     s.tag("spu2");
+#if defined(PS2_GUEST_MEMORY_EXTERNAL)
+    {
+        // (as a vector, the save state's form)
+        std::vector<std::uint16_t> words(g_ram.begin(), g_ram.end());
+        s.vec(words);
+        if (s.loading()) std::copy(words.begin(), words.begin() + std::min<std::size_t>(words.size(), kRamWords), g_ram.begin());
+    }
+#else
     s.vec(g_ram);
+#endif
     for (Core &k : g_cores) {
         s.pod(k.voices);
         if (s.loading())
