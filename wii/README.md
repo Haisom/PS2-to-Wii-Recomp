@@ -10,7 +10,7 @@ It stands beside the strict runner in `wii-runner/`. Both use the same runtime a
 |---|---|---|
 | Drawing | software rasterizer | GX |
 | Main processor's code | translated only, large games in overlays read from storage | translated only, all in memory (MEM1 and MEM2) |
-| I/O processor's code | translated only | interpreted, its hot blocks as C++ (`ioprecomp`) |
+| I/O processor's code | translated only | interpreted, its hot blocks as C++ (`tools/iopblocks`) |
 | Vector programs that were not translated | stop the run | interpreted |
 | Runs on a PC | no | yes: `ps2check`, also on big-endian PowerPC |
 
@@ -75,6 +75,23 @@ register vector programs written by hand, read display lists where the DMA tags 
 - `vurecomp --fast` makes vector programs that use the host's floats.
 
 None of these change what `eerecomp` does without them.
+
+## Tools
+
+| Tool | What it does |
+|---|---|
+| `ps2_disc.py` | splits a disc image for FAT32, or packs the sectors some runs read |
+| `dolphin_run.py` | runs a program in Dolphin without a window and reports its log, pictures and time |
+| `wii_net_run.py` | sends a build to a Wii in the Homebrew Channel, runs it and brings back its log and files |
+| `wl_profile.py`, `profile_groups.py` | name the functions of a profile (`--profile`) and sum them by part, or write the list of hot units |
+| `step_census.py` | names what a stepped frame ran and touched (`--step-census`) |
+| `dolphin_hostprof.py`, `qemu_icount.py` | what a run costs Dolphin's host, and how many instructions it takes under QEMU |
+| `png_compare.py` | compares frames |
+| `vu_static.py`, `vu_sym.py`, `vudis.py`, `vu_body.py` | find, read and hash vector programs in a disc's code |
+| `ppc_islands.py` | assembles the Wii's units with the likely side of a test falling through |
+
+`tools/iopblocks` builds the translator for the I/O processor's hot blocks: run `ps2check` with
+`PS2_IOP_BLOCK_DUMP=<file>`, then `iopblocks <file> --out <the game's generated folder>`.
 
 ## Checks
 
