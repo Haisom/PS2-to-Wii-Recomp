@@ -141,8 +141,6 @@ if(WL_PLATFORM STREQUAL "wii")
     target_compile_definitions(ps2rt PRIVATE PS2_SPU2_BATCH=64)
     # (the translated code keeps main memory's place and end in registers: ps2/memory.hpp)
     target_compile_definitions(ps2rt PUBLIC PS2_RAM_OPAQUE=1)
-    # A load or store by the stack pointer or the global pointer is main memory's without being asked
-    # (ps2/unit_memory.hpp; a build with PS2_STACK_TRAP on a PC says whether a game keeps to that: Tekken 5 does).
     # (the console's time by stretch of the runtime on the runner's report lines: ps2/spans.hpp; only the files that
     # hold a stretch are compiled with it, so that turning it on does not build the game's units again)
     option(PS2_SPANS "Time the runtime's stretches from the console's time base" OFF)
@@ -150,10 +148,6 @@ if(WL_PLATFORM STREQUAL "wii")
         # (the runner and a title's own code get it where they are built: cmake/Ps2Title.cmake)
         set_property(SOURCE ${PS2_RT}/kernel.cpp ${PS2_RT}/hw.cpp ${PS2_RT}/dmac.cpp ${PS2_RT}/vif.cpp ${PS2_RT}/vu_micro.cpp ${PS2_RT}/system.cpp ${PS2_RT}/iop/kernel.cpp gs/gx_gpu.cpp
                      APPEND PROPERTY COMPILE_DEFINITIONS PS2_SPANS=1)
-    endif()
-    option(PS2_STACK_IN_RAM "The stack and global pointers point into main memory" ON)
-    if(PS2_STACK_IN_RAM)
-        target_compile_definitions(ps2rt PUBLIC PS2_STACK_IN_RAM=1)
     endif()
     # (Dolphin's translator leaves a byte-reversed store whose address is one register to its interpreter: ps2/cpu.hpp)
     target_compile_definitions(ps2rt PUBLIC PS2_STORES_INDEXED=1)
@@ -180,3 +174,79 @@ if(WL_PLATFORM STREQUAL "wii")
     # on, a frame of Tekken 5 is 0.03 ms longer.)
     target_compile_options(ps2rt PUBLIC -fno-gcse)
 endif()
+
+# The runner's pieces: its options and SYSTEM.CNF text, the controllers' map, the launcher's screen, the disc reader.
+add_library(ps2host STATIC host/runner_text.c host/pad_map.c host/launcher.c host/disc/wl_ps2_disc.c)
+target_include_directories(ps2host PUBLIC ${PROJECT_SOURCE_DIR})
+target_link_libraries(ps2host PUBLIC wl_platform wl_base)
+if(WL_PLATFORM STREQUAL "wii")
+    target_sources(ps2host PRIVATE host/guest_mem_wii.c host/stdio_log_wii.c)
+    # The EE's memory by pages, the ones a frame uses in MEM1 (host/runner_wii.h, PS2WII_RAM_PAGES). Dolphin runs
+    # such a build only with its MMU on (Core.MMU).
+    option(PS2_RAM_PAGES "Wii: the EE's memory mapped by pages, its hot ones in a pool of MEM1" ON)
+    if(PS2_RAM_PAGES)
+        target_compile_definitions(ps2host PUBLIC PS2WII_RAM_PAGES=1)
+        # (a load or store that lands in the window outside its pages done as the guest's access, through the
+        # runtime's far path: host/guest_fault_wii.c, the runner's --guest-faults and --fault-test)
+        target_sources(ps2host PRIVATE host/guest_fault_wii.c host/guest_fault_glue.cpp)
+        set_source_files_properties(host/guest_fault_glue.cpp PROPERTIES
+            INCLUDE_DIRECTORIES "$<TARGET_PROPERTY:ps2rt,INTERFACE_INCLUDE_DIRECTORIES>"
+            COMPILE_DEFINITIONS "$<TARGET_PROPERTY:ps2rt,INTERFACE_COMPILE_DEFINITIONS>"
+            COMPILE_OPTIONS "$<TARGET_PROPERTY:ps2rt,INTERFACE_COMPILE_OPTIONS>")
+    endif()
+    # With the pages: the loads and stores the translation names near (eerecomp --far) and the title's host
+    # functions add the guest's address to the window's start and test nothing (ps2/unit_memory.hpp); an address
+    # that is neither main memory nor the scratchpad faults and is served from the fault (host/guest_fault_wii.c).
+    option(PS2_RAM_UNCHECKED "Wii, PS2_RAM_PAGES: near loads and stores without the test of their address" ON)
+    if(PS2_RAM_PAGES AND PS2_RAM_UNCHECKED)
+        target_compile_definitions(ps2rt PUBLIC PS2_RAM_UNCHECKED=1)
+    endif()
+endif()
+
+# ---------------------------------------------------------------------------------------------------------------------
+# The titles. Everything above is the same for every game; a runner is that with one game's translation and the code
+# written for that game, if any (cmake/Ps2Title.cmake, host/title.hpp).
+set(PS2_WII_DIR ${PROJECT_SOURCE_DIR})
+set(PS2_TITLE_FLAGS "-O1" CACHE STRING "Optimisation of the generated code (a title may say its own)")
+option(PS2_COLD_BLOCKS "Wii: the units' code that no run of the title's cover began goes to MEM2 (eerecomp --cover)" ON)
+# (The compiler divides a function into run and never-run blocks only when it optimises for speed, not at -Os: the
+# divided units are built -O2 with -Os's ways named one by one: no padding before labels, stmw/lmw, a call's link
+# register saved once a function. A unit of 195 KB at -Os is 204 KB so.
+# r12 and the count register are kept out of the code (the compiler holds plain values in CTR too): a jump between a function's two parts is a branch the linker
+# sends through an island (--relax: MEM1 and MEM2 are further apart than a branch reaches), and the island loads
+# its target with r12 and CTR. A call may lose both, a jump inside a function may not: a first build ran a
+# register of the game's with an island's address in it.)
+set(PS2_COLD_FLAGS "-O2;-falign-functions=4;-falign-jumps=1;-falign-loops=1;-falign-labels=1;-mmultiple;-fno-shrink-wrap;-fno-shrink-wrap-separate;-ffixed-r12;-ffixed-ctr;-fno-branch-count-reg" CACHE STRING "Wii, PS2_COLD_BLOCKS: the optimisation of the divided units")
+set(PS2_SMALL_FLAGS "--param=max-inline-insns-single=4;--param=max-inline-insns-auto=4;--param=early-inlining-insns=4;-fno-partial-inlining" CACHE STRING "Wii, PS2_COLD_BLOCKS: what the divided units built small are compiled with besides")
+set(PS2_HI_SHARE 40 CACHE STRING "Wii: percent of a title's units placed in MEM2 (0: none)")
+set(PS2_HOT_FLAGS "-ffp-contract=off" CACHE STRING "Wii: what the hot units are compiled with besides the title's flags")
+if(WL_PLATFORM STREQUAL "wii")
+    option(PS2_HEAP_SITES "The runner's --census lists the call sites that hold the heap" OFF)
+    # The Wii's units are assembled through tools/ppc_islands.py: the likely way of a test does not take a branch.
+    execute_process(COMMAND ${CMAKE_CXX_COMPILER} -print-prog-name=as OUTPUT_VARIABLE PS2_REAL_AS OUTPUT_STRIP_TRAILING_WHITESPACE)
+    set(PS2_ISLANDS_PY "${CMAKE_CURRENT_SOURCE_DIR}/tools/ppc_islands.py")
+    configure_file(tools/as_islands.sh.in "${CMAKE_BINARY_DIR}/islands/as" @ONLY
+                   FILE_PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE)
+endif()
+include(cmake/Ps2Title.cmake)
+
+# The generic runner: any game, as eerecomp translated it and nothing more. -DPS2_GENERATED=<folder eerecomp wrote>
+# (never in the repository) makes the targets ps2wii and, off the Wii, ps2check.
+set(PS2_GENERATED "" CACHE PATH "The generic runner: the folder with the C++ generated for a game")
+set(PS2WII_TITLE "title" CACHE STRING "The generic runner: the title's folder name on the SD card (sd:/ps2/<name>)")
+set(PS2_HOT_UNITS "" CACHE FILEPATH "The generic runner, Wii: the units to build for speed (a list of names); the others are built small")
+if(PS2_GENERATED)
+    set(_generic GENERATED "${PS2_GENERATED}" SD_NAME "${PS2WII_TITLE}")
+    if(PS2_HOT_UNITS)
+        list(APPEND _generic HOT_UNITS "${PS2_HOT_UNITS}")
+    endif()
+    ps2_add_title("" ${_generic})
+endif()
+
+# The titles with code of their own: each folder of games/ says what it needs (its own GENERATED folder among it:
+# a translation made with the title's list of host functions is not the generic one) and makes ps2wii_<name>.
+file(GLOB _titles RELATIVE ${CMAKE_CURRENT_SOURCE_DIR}/games CONFIGURE_DEPENDS games/*/CMakeLists.txt)
+foreach(_title IN LISTS _titles)
+    get_filename_component(_title ${_title} DIRECTORY)
+    add_subdirectory(games/${_title})
+endforeach()

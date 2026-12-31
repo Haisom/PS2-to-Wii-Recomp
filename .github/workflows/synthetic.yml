@@ -70,7 +70,7 @@ jobs:
   wii:
     name: Synthetic Wii program (devkitPPC)
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -84,7 +84,10 @@ jobs:
 
           - Compile the whole Wii runtime and runner with devkitPPC and libogc.
           - Link them with the recompiled synthetic boot ELF and package a DOL.
+          - Boot the synthetic disc in the GX runner's PC checker, on x86-64 and on big-endian PowerPC under QEMU, then link its Wii programs.
 
-          Reproduce with `docker run --rm -v "$PWD:/work" ps2wii-dev bash tests/check_wii_link.sh`. The program is not run here.
+          Reproduce with `docker run --rm -v "$PWD:/work" ps2wii-dev`. No Wii program is run here.
           SUMMARY
-          docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/work" ps2wii-dev bash tests/check_wii_link.sh
+          run() { docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/work" ps2wii-dev bash "$1"; }
+          run tests/check_wii_link.sh
+          run tests/check_wii_port.sh

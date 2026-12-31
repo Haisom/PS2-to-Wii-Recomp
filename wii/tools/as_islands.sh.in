@@ -1,0 +1,28 @@
+#!/bin/bash
+# The assembler of the game's units (wii/CMakeLists.txt: the compiler finds it with -B): what the compiler wrote goes
+# through tools/ppc_islands.py on its way to the real assembler.
+real="@PS2_REAL_AS@"
+args=("$@")
+for i in "${!args[@]}"; do
+    case "${args[$i]}" in
+    *.s)
+        if [ -f "${args[$i]}" ]; then
+            made="$(mktemp --suffix=.s)" || exit 1
+            python3 "@PS2_ISLANDS_PY@" "${args[$i]}" "$made" || { rm -f "$made"; exit 1; }
+            original="${args[$i]}"
+            args[$i]="$made"
+            if "$real" "${args[@]}" 2>"$made.log"; then
+                rm -f "$made" "$made.log"
+                exit 0
+            fi
+            # (the last resort: as the compiler wrote it)
+            echo "as_islands: $original is assembled without islands:" >&2
+            head -3 "$made.log" >&2
+            rm -f "$made" "$made.log"
+            args[$i]="$original"
+            exec "$real" "${args[@]}"
+        fi
+        ;;
+    esac
+done
+exec "$real" "$@"

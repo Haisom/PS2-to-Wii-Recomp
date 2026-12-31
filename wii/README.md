@@ -1,0 +1,82 @@
+# The Wii runner with GX
+
+A recompiled PS2 title as one Wii program. The main processor's code is translated ahead of time, the runtime in
+`third_party/ps2-native-recomp` supplies the rest of the PS2, and the Graphics Synthesizer is replaced by a renderer on GX.
+It comes from [tekken5-wii](https://github.com/wize-logic/tekken5-wii) by wize-logic.
+
+It stands beside the strict runner in `wii-runner/`. Both use the same runtime and recompiler:
+
+| | `wii-runner/` | `wii/` |
+|---|---|---|
+| Drawing | software rasterizer | GX |
+| Main processor's code | translated only, large games in overlays read from storage | translated only, all in memory (MEM1 and MEM2) |
+| I/O processor's code | translated only | interpreted, its hot blocks as C++ (`ioprecomp`) |
+| Vector programs that were not translated | stop the run | interpreted |
+| Runs on a PC | no | yes: `ps2check`, also on big-endian PowerPC |
+
+The I/O processor and missing vector programs still go through interpreters here. A finished conversion must not depend on
+them (see `CONTRIBUTING.md`).
+
+Nothing from a game is committed: no disc files, generated code, dumps or frames.
+
+## Layout
+
+| Path | What |
+|---|---|
+| `wl/` | modules of [WiiLibs](https://github.com/wize-logic/WiiLibs) |
+| `gs/` | the Graphics Synthesizer on GX, behind the runtime's drawing interface |
+| `iop/` | the sound chip's mixing in paired singles |
+| `host/` | the runner (`main_wii.cpp`), its launcher, the PC checker (`check_main.cpp`), the disc reader, the linker script. `title.hpp` is what a title's own code is to the runner |
+| `loader/` | the small `boot.dol` the Homebrew Channel starts, which loads the runner |
+| `cmake/` | build helpers. `Ps2Title.cmake` has `ps2_add_title`: a runner from a translation and, if there is any, a title's code |
+| `tools/` | assembler wrapper, disc and profile tools, runs in Dolphin and on a Wii |
+| `games/<title>/` | code written for one game |
+
+## Building
+
+The development container (`docker/Dockerfile`) has every tool. `<game>` is `-DPS2_GENERATED=<folder>`, the folder
+`eerecomp` and `vurecomp` wrote.
+
+    cmake -S wii -B build/host -G Ninja <game>                                                          # this machine
+    cmake -S wii -B build/be -G Ninja -DCMAKE_TOOLCHAIN_FILE=wii/cmake/powerpc-linux-gnu.cmake <game>   # big-endian, under QEMU
+    cmake -S wii -B build/wii -G Ninja -DCMAKE_TOOLCHAIN_FILE=$DEVKITPRO/cmake/Wii.cmake <game>         # the Wii
+
+The PC builds make `ps2check`, which runs a disc image without a window and writes its frames:
+
+    build/host/ps2check --disc game.iso --frames 600 --frames-dir out --frame-every 60
+
+`PS2_GS=soft` (its default) draws with the software rasterizer, `PS2_GS=gpu` with GX drawn in software, so the two can be
+compared. The Wii build makes `ps2wii.dol` and `ps2wii_loader.dol`.
+
+`-DPS2_RAM_PAGES=OFF` is needed for Dolphin without its MMU option: by default main memory is mapped by pages, with the ones
+a frame uses in MEM1.
+
+## On a Wii
+
+    sd:/apps/<title>/boot.dol       ps2wii_loader.dol
+    sd:/apps/<title>/program.dol    ps2wii.dol
+    sd:/ps2/<title>/                the disc, split into files under 4 GB (tools/ps2_disc.py)
+
+`-DPS2WII_TITLE=<title>` sets the folder's name. The launcher offers sound, frame skipping and diagnostics. HOME goes back to
+the loader's caller. A run that crashes shows a report and writes it to the card.
+
+## A title of its own
+
+A game that needs more speed than its translation has gets a folder `games/<name>/` with a `CMakeLists.txt` that calls
+`ps2_add_title(<name> GENERATED ... SOURCES ...)` and sources that define `ps2wii::title` (`host/title.hpp`). They can
+register vector programs written by hand, read display lists where the DMA tags point, and replace functions of the game:
+
+- `eerecomp --natives <list>` names functions of the game that have host code. A PC build compares them with the
+  translation as it runs (`PS2_EE_NATIVE_CHECK=<n>`).
+- `eerecomp --held-units <list>` keeps the game's registers in locals of the units a profile found hot.
+- `eerecomp --hot-entries <file>` tests for the functions called most before the table every call goes through.
+- `eerecomp --cover <file>` and `--far <file>` take what runs of a `-DPS2_COVER` build saw: code that never ran goes to
+  MEM2, loads and stores that never left main memory are not tested.
+- `vurecomp --fast` makes vector programs that use the host's floats.
+
+None of these change what `eerecomp` does without them.
+
+## Checks
+
+`tests/check_wii_port.sh` boots the synthetic disc in `ps2check` on this machine and on big-endian PowerPC, and links the Wii
+programs. It draws nothing and proves nothing about a game or a Wii.

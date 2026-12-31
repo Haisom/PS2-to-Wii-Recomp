@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# The Wii runner of wii/ around the synthetic boot ELF: boot it from its disc image in the PC checker, on this machine and on
+# big-endian PowerPC under QEMU, then link the Wii program with devkitPPC. No game data is involved.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+native=third_party/ps2-native-recomp
+: "${DEVKITPRO:=/opt/devkitpro}"
+export DEVKITPRO
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+log=$scratch/build.log
+
+${CXX_FOR_BUILD:-c++} -std=c++20 -O1 -w -I "$native/runtime/include" -I "$native/runtime/src" -I "$native/recomp" \
+    "$native"/recomp/{main,analysis,codegen,eerecomp_gen,elf,r5900,snr2}.cpp "$native/runtime/src/os.cpp" \
+    -o "$scratch/eerecomp"
+${CXX_FOR_BUILD:-c++} -std=c++20 -O1 -w -I "$native/runtime/include" -I "$native/runtime/src" -I "$native/recomp" \
+    "$native"/recomp/{vurecomp,vurecomp_gen,vufast_gen}.cpp "$native/runtime/src/os.cpp" -o "$scratch/vurecomp"
+python3 tests/ee_disc.py "$scratch/ee.iso"
+python3 ps2wii.py scaffold "$scratch/ee.iso" -o "$scratch/title" >"$log"
+"$scratch/eerecomp" "$scratch/title/assets/game.elf" --out "$scratch/generated" >>"$log"
+mkdir "$scratch/programs"
+"$scratch/vurecomp" "$scratch/programs" "$scratch/generated" >>"$log"
+
+build() {
+    local name=$1 target=$2
+    shift 2
+    cmake -S wii -B "$scratch/$name" -G Ninja -DPS2_GENERATED="$scratch/generated" "$@" >>"$log" 2>&1 &&
+        cmake --build "$scratch/$name" --target "$target" >>"$log" 2>&1 ||
+        { grep -E 'error|undefined|FAILED' "$log" | head -40; exit 1; }
+}
+boot() {
+    # The program returns to nowhere, which stops the run. What counts is that the disc was read and its code ran.
+    "$@" --disc "$scratch/ee.iso" --frames 3 >"$scratch/run.log" 2>&1 || true
+    grep -q "$expected" "$scratch/run.log" || { tail -n 30 "$scratch/run.log"; exit 1; }
+}
+expected=${EXPECTED:-'no translated code at'}
+
+build host ps2check
+boot "$scratch/host/ps2check"
+echo "Booted the synthetic disc on this machine"
+build ppc-be ps2check -DCMAKE_TOOLCHAIN_FILE="$PWD/wii/cmake/powerpc-linux-gnu.cmake"
+boot qemu-ppc "$scratch/ppc-be/ps2check"
+echo "Booted the synthetic disc on big-endian PowerPC"
+build wii all -DCMAKE_TOOLCHAIN_FILE="$DEVKITPRO/cmake/Wii.cmake"
+for dol in ps2wii ps2wii_loader; do [ "$(stat -c %s "$scratch/wii/$dol.dol")" -gt 256 ]; done
+echo "Linked the Wii runner and its loader: $(stat -c %s "$scratch/wii/ps2wii.dol") and $(stat -c %s "$scratch/wii/ps2wii_loader.dol") bytes"
