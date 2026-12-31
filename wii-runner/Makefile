@@ -149,7 +149,7 @@ IOP_GENERATED_SOURCES := $(filter-out $(PS2WII_IOP_GENERATED)/iop_table.cpp,$(wi
 IOP_GENERATED_OBJECTS := $(patsubst $(PS2WII_IOP_GENERATED)/%.cpp,$(BUILD_DIR)/iop-generated/%.o,$(IOP_GENERATED_SOURCES))
 endif
 
-RUNNER_SOURCES := $(ROOT)/wii-runner/main.cpp $(ROOT)/wii-runner/atomic64.cpp $(ROOT)/wii-input/src/input.cpp
+RUNNER_SOURCES := $(ROOT)/wii-runner/main.cpp $(ROOT)/wii-runner/sound.cpp $(ROOT)/wii-runner/atomic64.cpp $(ROOT)/wii-input/src/input.cpp
 ifeq ($(BOOT_DIAGNOSTICS),1)
 RUNNER_SOURCES += $(ROOT)/wii-runner/vector_probe.cpp
 endif
@@ -200,6 +200,7 @@ $(BUILD_DIR)/wii-runner/vector_probe.o: $(RUNTIME)/include/ps2/vu.hpp
 $(BUILD_DIR)/wii-runner/main.o: $(ROOT)/wii-runner/include/ps2wii/trace_history.hpp
 $(BUILD_DIR)/wii-runner/main.o: $(ROOT)/wii-runner/include/ps2wii/vu_recording.hpp
 $(BUILD_DIR)/wii-runner/main.o: $(ROOT)/wii-input/include/ps2wii/controls.hpp
+$(BUILD_DIR)/wii-runner/main.o $(BUILD_DIR)/wii-runner/sound.o: $(ROOT)/wii-runner/include/ps2wii/sound.hpp $(ROOT)/wii-runner/include/ps2wii/sound_ring.hpp
 $(BUILD_DIR)/wii-runner/main.o $(BUILD_DIR)/wii-input/src/input.o: $(ROOT)/wii-input/include/ps2wii/input.hpp
 
 $(BUILD_DIR)/vu-generated/%.o: $(PS2WII_VU_GENERATED)/%.cpp
