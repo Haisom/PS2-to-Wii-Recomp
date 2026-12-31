@@ -43,4 +43,10 @@ boot qemu-ppc "$scratch/ppc-be/ps2check"
 echo "Booted the synthetic disc on big-endian PowerPC"
 build wii all -DCMAKE_TOOLCHAIN_FILE="$DEVKITPRO/cmake/Wii.cmake"
 for dol in ps2wii ps2wii_loader; do [ "$(stat -c %s "$scratch/wii/$dol.dol")" -gt 256 ]; done
+# libogc must take MEM2's heap bounds from the linker script (wii/host/arena_wii.c), not its own weak, empty definitions.
+for elf in ps2wii ps2wii_loader; do
+    found=$(find "$scratch/wii" -name "$elf" -o -name "$elf.elf" | head -1)
+    [ "$("$DEVKITPRO/devkitPPC/bin/powerpc-eabi-nm" "$found" | grep -cE ' [DGd] __myArena2(Lo|Hi)$')" -eq 2 ] ||
+        { echo "$elf: MEM2's heap bounds are not the linker script's"; exit 1; }
+done
 echo "Linked the Wii runner and its loader: $(stat -c %s "$scratch/wii/ps2wii.dol") and $(stat -c %s "$scratch/wii/ps2wii_loader.dol") bytes"
