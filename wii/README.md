@@ -51,6 +51,25 @@ compared. The Wii build makes `ps2wii.dol` and `ps2wii_loader.dol`.
 `-DPS2_RAM_PAGES=OFF` is needed for Dolphin without its MMU option: by default main memory is mapped by pages, with the ones
 a frame uses in MEM1.
 
+## From a disc to generated code
+
+1. `python3 ps2wii.py scaffold game.iso -o work` takes the boot program out of the disc (`disc.py iso` first makes an ISO of a
+   CD dumped as BIN and CUE).
+2. `eerecomp work/assets/game.elf --out generated` translates it, and `vurecomp <an empty folder> generated` writes an
+   empty table of vector programs (both are built with CMake from `tools/`). Build `ps2check` with that folder.
+3. A game sends its vector programs while it runs. `PS2_VU_RECORD=<folder>` and `PS2_VU0_RECORD=<another>` have `ps2check` keep
+   each one it had no translation for, as the unit's code memory under a name of key and entry address. Play the parts that
+   matter: `--load-state` starts in the middle.
+4. `vurecomp <VU1 folder> generated --vu0-dir <VU0 folder>` translates the recordings. Build again.
+
+Code a game loads after its boot program (overlays, unpacked images) needs translating too. `PS2_CAPTURE_AOT_DIR=<folder>`,
+`PS2_CAPTURE_AOT_FRAMES=1200,2400` and `PS2_CAPTURE_AOT_BASES=0x00100000` save main memory from each base (on 16 KB) at those
+frames. `eerecomp --aot <folder>` takes such images: `games/tekken5/generate.sh` does all of this for one game.
+
+To check a translation: `PS2_VU0_VERIFY=1` runs each VU0 program in the interpreter as well and reports any difference,
+`PS2_VU_CHECK=1` does so for one VU1 call in 64, and `PS2_VU0_INTERPRET=1` or `PS2_VU_INTERPRET=1` leaves the translation out.
+With `PS2_FAST_FP`, the default, last bits differ. Recordings and captures are the game's code: keep them outside Git.
+
 ## On a Wii
 
     sd:/apps/<title>/boot.dol       ps2wii_loader.dol
