@@ -1,9 +1,16 @@
 ROOT := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))/..)
 .DEFAULT_GOAL := all
 PS2WII_BUILD_ROOT ?= $(ROOT)/build
+ifeq ($(OS),Windows_NT)
 DEVKITPRO ?= C:/devkitPro
-DEVKITPPC ?= $(DEVKITPRO)/devkitPPC
 PYTHON ?= python
+EXE := .exe
+else
+DEVKITPRO ?= /opt/devkitpro
+PYTHON ?= python3
+EXE :=
+endif
+DEVKITPPC ?= $(DEVKITPRO)/devkitPPC
 # Keep the reservation in sync with include/ps2wii/overlay_config.hpp.
 PS2WII_OVERLAY_SLOT_BASE ?= 0x922E0000
 PS2WII_OVERLAY_SLOT_BYTES ?= 17825792
@@ -247,7 +254,7 @@ $(BUILD_DIR)/.overlay-config: FORCE_BUILD_CONFIG
 	$(PYTHON) $(ROOT)/wii-runner/write_build_config.py "$@" --overlays
 
 $(OVERLAY_PACKAGE)/build-report.json: $(TARGET).elf $(ROOT)/ps2wii.py $(PS2WII_OVERLAY_PLAN)/overlay-plan.json $(BUILD_DIR)/.overlay-config $(PS2WII_OVERLAY_PROFILES)
-	$(PYTHON) $(ROOT)/ps2wii.py build-overlays $(PS2WII_OVERLAY_PLAN)/overlay-plan.json $(PS2WII_GAME_OBJECTS) --resident-elf $(TARGET).elf --linker $(DEVKITPPC)/bin/powerpc-eabi-ld.exe --objcopy $(DEVKITPPC)/bin/powerpc-eabi-objcopy.exe --slot-base $(PS2WII_OVERLAY_SLOT_BASE) --slot-bytes $(PS2WII_OVERLAY_SLOT_BYTES) $(foreach profile,$(PS2WII_OVERLAY_PROFILES),--profile $(profile)) --output $(OVERLAY_PACKAGE)
+	$(PYTHON) $(ROOT)/ps2wii.py build-overlays $(PS2WII_OVERLAY_PLAN)/overlay-plan.json $(PS2WII_GAME_OBJECTS) --resident-elf $(TARGET).elf --linker $(DEVKITPPC)/bin/powerpc-eabi-ld$(EXE) --objcopy $(DEVKITPPC)/bin/powerpc-eabi-objcopy$(EXE) --slot-base $(PS2WII_OVERLAY_SLOT_BASE) --slot-bytes $(PS2WII_OVERLAY_SLOT_BYTES) $(foreach profile,$(PS2WII_OVERLAY_PROFILES),--profile $(profile)) --output $(OVERLAY_PACKAGE)
 
 all: $(OVERLAY_PACKAGE)/build-report.json
 endif

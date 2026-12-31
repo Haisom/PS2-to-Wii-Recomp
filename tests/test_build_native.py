@@ -55,6 +55,18 @@ class BuildTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "outside Git"):
                 pipeline.validate_output(base / "generated")
 
+    def test_host_tools_follow_the_installation(self):
+        with TemporaryDirectory() as tmp:
+            sdk = Path(tmp)
+            (sdk / "devkitPPC/bin").mkdir(parents=True)
+            native = sdk / "devkitPPC/bin/powerpc-eabi-g++"
+            native.write_bytes(b"fixture")
+            with patch.object(pipeline.shutil, "which", return_value="/usr/bin/make"):
+                self.assertEqual(pipeline.host_tools(sdk), (native, Path("/usr/bin/make")))
+            windows = sdk / "devkitPPC/bin/powerpc-eabi-g++.exe"
+            windows.write_bytes(b"fixture")
+            self.assertEqual(pipeline.host_tools(sdk), (windows, sdk / "msys2/usr/bin/make.exe"))
+
     def test_early_stop_and_isolated_strict_build(self):
         with TemporaryDirectory() as tmp:
             sdk = Path(tmp)

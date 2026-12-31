@@ -2016,7 +2016,7 @@ def make_parser() -> argparse.ArgumentParser:
     diagnostic.add_argument("--output", "-o", type=Path, required=True, help=msg("new private directory outside Git"))
     diagnostic.add_argument("--recompiler", type=Path, required=True, help=msg("path to the built eerecomp executable"))
     diagnostic.add_argument("--runtime-bin", type=Path, help=msg("directory containing eerecomp's runtime DLL dependencies"))
-    diagnostic.add_argument("--devkitpro", type=Path, default=Path(os.getenv("DEVKITPRO", "C:/devkitPro")),
+    diagnostic.add_argument("--devkitpro", type=Path, default=Path(os.getenv("DEVKITPRO") or ("C:/devkitPro" if os.name == "nt" else "/opt/devkitpro")),
                             help=msg("devkitPro root with devkitPPC and MSYS2"))
     diagnostic.add_argument("--jobs", type=int, default=4, help=msg("parallel compiler jobs (1 to 32)"))
     diagnostic.add_argument("--slot-bytes", type=int, default=2 << 20, help=msg("planning size for each code block"))

@@ -1,10 +1,11 @@
-"""Orchestrate the experimental Windows/devkitPPC build in a private directory."""
+"""Orchestrate the experimental devkitPPC build in a private directory."""
 
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 
@@ -18,6 +19,15 @@ def digest(path):
         for block in iter(lambda: f.read(1024 * 1024), b""):
             sha.update(block)
     return sha.hexdigest()
+
+
+def host_tools(sdk):
+    """The cross compiler and make of a devkitPro installation: its own on Windows, the system's make elsewhere."""
+    compiler = sdk / "devkitPPC/bin/powerpc-eabi-g++"
+    bundled = sdk / "msys2/usr/bin/make.exe"
+    if compiler.with_name(compiler.name + ".exe").is_file():
+        return compiler.with_name(compiler.name + ".exe"), bundled
+    return compiler, Path(shutil.which("make") or "make")
 
 
 def validate_output(folder):
@@ -35,8 +45,7 @@ def validate_output(folder):
 def build(args):
     output = validate_output(args.output)
     iso, tool, sdk = args.iso.resolve(), args.recompiler.resolve(), args.devkitpro.resolve()
-    compiler = sdk / "devkitPPC/bin/powerpc-eabi-g++.exe"
-    make = sdk / "msys2/usr/bin/make.exe"
+    compiler, make = host_tools(sdk)
     for path in (iso, tool, make, compiler, sdk / "devkitPPC/wii_rules"):
         if not path.is_file():
             raise ValueError(f"Missing required input or tool: {path}")
@@ -46,7 +55,7 @@ def build(args):
         raise ValueError("--units-per-chunk must be positive")
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith("PS2WII_")}
     env.update(DEVKITPRO=sdk.as_posix(), DEVKITPPC=(sdk / "devkitPPC").as_posix(),
-               CXX="powerpc-eabi-g++", PS2WII_GENERATED=(output / "ee/generated").as_posix(),
+               CXX="powerpc-eabi-g++", PYTHON=Path(sys.executable).as_posix(), PS2WII_GENERATED=(output / "ee/generated").as_posix(),
                PS2WII_GAME_OBJECTS=(output / "ee-objects").as_posix(),
                PS2WII_OVERLAY_PLAN=(output / "plan").as_posix(),
                PS2WII_IOP_GENERATED=(output / "iop-generated").as_posix(),
