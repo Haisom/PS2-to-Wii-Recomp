@@ -256,10 +256,18 @@ typedef float __attribute__((__may_alias__)) VuFloat;
 // (the low half of the word at p: what ILW reads)
 [[gnu::always_inline]] inline std::uint32_t vu_ld16(const void *p) { return vu_ld32(p) & 0xFFFFu; }
 inline void vu_load128(Reg128 &r, const void *p) {
+    if constexpr (!kBigEndianHost) {
+        std::memcpy(&r, p, 16);
+        return;
+    }
     const auto *b = static_cast<const std::uint8_t *>(p);
     for (int i = 0; i < 4; ++i) r.w[i] = vu_ld32(b + i * 4);
 }
 inline void vu_store128(void *p, const Reg128 &r) {
+    if constexpr (!kBigEndianHost) {
+        std::memcpy(p, &r, 16);
+        return;
+    }
     auto *b = static_cast<std::uint8_t *>(p);
     for (int i = 0; i < 4; ++i) vu_st32(b + i * 4, r.w[i]);
 }

@@ -847,13 +847,23 @@ PS2_VU_INLINE std::uint32_t vreduce_or(v4u v) {
 #endif
 }
 
+// A register as a vector and back, and a quadword of the unit's data memory: lane 0 is x on every host. A big-endian host keeps a
+// register's lanes the other way round (cpu.hpp, Lanes), and the memory's words as vu_ld32 reads them.
 PS2_VU_INLINE v4u vload(const Reg128 &r) {
     v4u v;
     std::memcpy(&v, &r, 16);
+    if constexpr (kBigEndianHost) v = __builtin_shufflevector(v, v, 3, 2, 1, 0);
     return v;
 }
-PS2_VU_INLINE void vstore(Reg128 &r, v4u v) { std::memcpy(&r, &v, 16); }
+PS2_VU_INLINE void vstore(Reg128 &r, v4u v) {
+    if constexpr (kBigEndianHost) v = __builtin_shufflevector(v, v, 3, 2, 1, 0);
+    std::memcpy(&r, &v, 16);
+}
 PS2_VU_INLINE v4u vload_ptr(const void *p) {
+    if constexpr (kBigEndianHost) {
+        const auto *b = static_cast<const std::uint8_t *>(p);
+        return v4u{vu_ld32(b), vu_ld32(b + 4), vu_ld32(b + 8), vu_ld32(b + 12)};
+    }
     v4u v;
     std::memcpy(&v, p, 16);
     return v;
@@ -867,7 +877,8 @@ PS2_VU_INLINE v4u vswz(v4u v) { return __builtin_shufflevector(v, v, A, B, C, D)
 // down to the largest float (0x7F7FFFFF), and a denormal becomes a zero with its sign.
 PS2_VU_INLINE v4u vfix_generic(v4u x) {
     const v4i clamped = vmin((v4i)(x & 0x7FFFFFFFu), (v4i){0x7F7FFFFF, 0x7F7FFFFF, 0x7F7FFFFF, 0x7F7FFFFF});
-    const v4i normal = (v4f)clamped >= (v4f)(v4i){0x00800000, 0x00800000, 0x00800000, 0x00800000};
+    // (finite and not negative, so their bits order as integers: no trip through a float register, a lane at a time, on Broadway)
+    const v4i normal = clamped >= (v4i){0x00800000, 0x00800000, 0x00800000, 0x00800000};
     return (x & 0x80000000u) | (v4u)(clamped & normal);
 }
 #if defined(__SSE4_1__)
@@ -1003,7 +1014,7 @@ PS2_VU_INLINE void flags(Vu0Regs &r, v4u v, unsigned dest) {
 #else
 PS2_VU_INLINE void flags(Vu0Regs &r, v4u v, unsigned dest) {
     Reg128 uf;
-    std::memcpy(&uf, &v, 16);
+    vstore(uf, v);
     flags(r, uf, dest);
 }
 #endif
@@ -1172,7 +1183,7 @@ struct FlagPipeV : FlagPipe {
 #else
         Vu0Regs t{};
         Reg128 u;
-        std::memcpy(&u, &v, 16);
+        vstore(u, v);
         flags(t, u, 15u);
         return t.mac;
 #endif

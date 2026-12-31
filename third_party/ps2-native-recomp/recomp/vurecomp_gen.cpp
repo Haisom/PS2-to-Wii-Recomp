@@ -37,7 +37,7 @@ struct Program {
 
 std::uint32_t word(const std::vector<std::uint8_t> &code, std::uint32_t at) {
     std::uint32_t v;
-    std::memcpy(&v, code.data() + (at & (code.size() - 1u)), 4);
+    v = ps2::load<std::uint32_t>(code.data() + (at & (code.size() - 1u)));
     return v;
 }
 
@@ -391,7 +391,7 @@ Upper upper(std::uint32_t hi, bool flags_live, bool exact = false, FlagMode mode
 }
 
 std::string lanes_copy(unsigned dest, const std::string &to, const std::string &from_qword) {
-    if (dest == 0xF) return std::format("std::memcpy(&{}, {}, 16); ", to, from_qword);
+    if (dest == 0xF) return std::format("vu_load128({}, {}); ", to, from_qword);
     if (dest == 0) return {};
     // A few lanes of a register: one blend of the whole register. Separate 4-byte stores into the register would make the next
     // 16-byte read of it wait until they have all reached the cache (no store forwarding from several small stores to one big load).
@@ -399,10 +399,10 @@ std::string lanes_copy(unsigned dest, const std::string &to, const std::string &
 }
 
 std::string lanes_store(unsigned dest, const std::string &qword_expr, const std::string &from) {
-    if (dest == 0xF) return std::format("std::memcpy({}, &{}, 16); ", qword_expr, from);
+    if (dest == 0xF) return std::format("vu_store128({}, {}); ", qword_expr, from);
     std::string s;
     for (int i = 0; i < 4; ++i)
-        if (lane(dest, i)) s += std::format("store({} + {}, static_cast<std::uint32_t>({}.w[{}])); ", qword_expr, i * 4, from, i);
+        if (lane(dest, i)) s += std::format("vu_st32({} + {}, {}.w[{}]); ", qword_expr, i * 4, from, i);
     return s;
 }
 
@@ -501,13 +501,13 @@ Lower lower(std::uint32_t w, std::uint32_t pc, std::uint32_t code_mask = kMask, 
         case 0x3E:
             for (int i = 0; i < 4; ++i)
                 if (lane(dest, i)) {
-                    c = std::format("{{ std::uint16_t v; std::memcpy(&v, qword(mem, r.vi[{}]) + {}, 2); set_vi(r, {}, v); }} ", is, i * 4, it);
+                    c = std::format("set_vi(r, {2}, vu_ld16(qword(mem, r.vi[{0}]) + {1})); ", is, i * 4, it);
                     break;
                 }
             break;
         case 0x3F:
             c = std::format("{{ std::uint8_t *q = qword(mem, r.vi[{}]); const std::uint32_t v = r.vi[{}]; ", is, it);
-            for (int i = 0; i < 4; ++i) if (lane(dest, i)) c += std::format("std::memcpy(q + {}, &v, 4); ", i * 4);
+            for (int i = 0; i < 4; ++i) if (lane(dest, i)) c += std::format("vu_st32(q + {}, v); ", i * 4);
             c += "} ";
             break;
         case 0x40:
@@ -560,13 +560,13 @@ Lower lower(std::uint32_t w, std::uint32_t pc, std::uint32_t code_mask = kMask, 
     case 0x04:
         for (int i = 0; i < 4; ++i)
             if (lane(dest, i)) {
-                c = std::format("{{ std::uint16_t v; std::memcpy(&v, qword(mem, r.vi[{}] + {}u) + {}, 2); set_vi(r, {}, v); }} ", is, static_cast<std::uint32_t>(imm11), i * 4, it);
+                c = std::format("set_vi(r, {3}, vu_ld16(qword(mem, r.vi[{0}] + {1}u) + {2})); ", is, static_cast<std::uint32_t>(imm11), i * 4, it);
                 break;
             }
         break;
     case 0x05:
         c = std::format("{{ std::uint8_t *q = qword(mem, r.vi[{}] + {}u); const std::uint32_t v = r.vi[{}]; ", is, static_cast<std::uint32_t>(imm11), it);
-        for (int i = 0; i < 4; ++i) if (lane(dest, i)) c += std::format("std::memcpy(q + {}, &v, 4); ", i * 4);
+        for (int i = 0; i < 4; ++i) if (lane(dest, i)) c += std::format("vu_st32(q + {}, v); ", i * 4);
         c += "} ";
         break;
     case 0x08: c = std::format("set_vi(r, {}, r.vi[{}] + {}u); ", it, is, imm15); break;
@@ -1311,7 +1311,8 @@ namespace ps2::vurecomp {
 // 23: adds, subtracts and multiplies round toward zero as the console does (#128).
 // 24: XGKICK executes after a 1-instruction delay so a store in its delay slot completes first.
 // 25: explicit VU0 and VU1 fallthrough across the micro-memory boundary.
-const char *const kGeneratorVersion = "vurecomp 25";
+// 26: the unit's data memory and the registers' lanes through the helpers of cpu.hpp, right on a big-endian host too.
+const char *const kGeneratorVersion = "vurecomp 26";
 
 // The key a program is built and found under, worked out from its code: VU0 keeps program_key (the address counts), VU1 has program_key_moved
 // (the same code at any address is one program). A recording of the old kind (VU1, its name holds a key that counted the address) is a

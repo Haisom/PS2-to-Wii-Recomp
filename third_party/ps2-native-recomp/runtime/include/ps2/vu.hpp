@@ -490,6 +490,31 @@ PS2_VU4 void ftoi4(Vu0Regs &v, unsigned dest, unsigned ft, unsigned fs, int frac
 
 // A big-endian host (or -DPS2_VU_SCALAR=1) keeps the lane-by-lane helpers above under the four-lane names: the
 // vector forms index lanes in host order, and Broadway has no four-lane vectors to gain from them.
+
+// The names vurecomp's exact programs use for the arithmetic of VU0 (vurecomp_gen.cpp): fp:: lane by lane here, in the
+// registers' own lane order. A result with an exponent of 255 is marked as the vector forms mark it, which sends the
+// program to its lane-by-lane code (the same numbers) and has it look at the sticky overflow bit.
+namespace v4 {
+
+template <typename Op>
+inline u32x4 each(u32x4 &bad, Op op) {
+    u32x4 r{};
+    for (int i = 0; i < 4; ++i) {
+        r[i] = op(i);
+        if ((r[i] & 0x7F800000u) == 0x7F800000u) bad[i] = 0x80000000u;
+    }
+    return r;
+}
+inline u32x4 add(u32x4 s, u32x4 t, u32x4 &bad) { return each(bad, [&](int i) { return fp::add(s[i], t[i]); }); }
+inline u32x4 sub(u32x4 s, u32x4 t, u32x4 &bad) { return each(bad, [&](int i) { return fp::sub(s[i], t[i]); }); }
+inline u32x4 mul(u32x4 s, u32x4 t, u32x4 &bad) { return each(bad, [&](int i) { return fp::mul(s[i], t[i]); }); }
+inline u32x4 madd(u32x4 a, u32x4 s, u32x4 t, u32x4 &bad) { return each(bad, [&](int i) { return fp::add(a[i], fp::mul(s[i], t[i])); }); }
+inline u32x4 msub(u32x4 a, u32x4 s, u32x4 t, u32x4 &bad) { return each(bad, [&](int i) { return fp::sub(a[i], fp::mul(s[i], t[i])); }); }
+// The top bit of every lane, x in bit 0.
+inline unsigned tops(u32x4 m) { return m[0] >> 31 | (m[1] >> 31) << 1 | (m[2] >> 31) << 2 | (m[3] >> 31) << 3; }
+
+}
+
 // F false: nothing can see the MAC register and the low status bits (recomp::vu0_flags_dead). The sticky status bits still
 // count, so the flags are worked out all the same, unless the title gave its word that only its own CFC2 look at them
 // (eerecomp --vu0-flags-readers, which defines PS2_VU0_STICKY 0): then a line whose flags nobody reads works out none.
