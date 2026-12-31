@@ -5,7 +5,7 @@
 // side and linking them into a library, loading a library, and the small helpers around that. Moved out of vu_live.cpp unchanged in
 // behaviour when ee_live.cpp needed the same machinery (docs/ee-live.md).
 
-#ifndef __EMSCRIPTEN__
+#if !defined(__EMSCRIPTEN__) && !defined(PS2_NO_LIVE)
 
 #include <atomic>
 #include <chrono>

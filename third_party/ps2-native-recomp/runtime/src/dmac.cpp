@@ -1,3 +1,5 @@
+#include "ps2/spans.hpp"
+#include "ps2/phase.hpp"
 #include "dmac.hpp"
 
 #include "kernel.hpp"
@@ -28,12 +30,22 @@ struct Channel {
     std::uint32_t chcr = 0, madr = 0, qwc = 0, tadr = 0, asr[2] = {}, sadr = 0;
     bool paused = false, pause_end = false, tag_end = false;
 };
+inline void state_swap(Channel &v) { ps2::state::swap_fields(v.chcr, v.madr, v.qwc, v.tadr, v.asr, v.sadr); }
 
 Channel g_ch[10];
 std::uint32_t g_ctrl = 0, g_pcr = 0, g_sqwc = 0, g_rbsr = 0, g_rbor = 0, g_stadr = 0, g_enable = 0;
 
 constexpr std::uint32_t kBase[10] = {0x10008000u, 0x10009000u, 0x1000A000u, 0x1000B000u, 0x1000B400u,
                                      0x1000C000u, 0x1000C400u, 0x1000C800u, 0x1000D000u, 0x1000D400u};
+// The channel whose registers a is one of (its first 0x100 bytes), or -1: by the address's bits, not a walk over the
+// ten (a game reads and writes these thousands of times a frame).
+inline int channel_of(std::uint32_t a) {
+    static constexpr std::int8_t kOf[24] = {0, -1, -1, -1, 1, -1, -1, -1, 2, -1, -1, -1, 3, 4, -1, -1, 5, 6, 7, -1, 8, 9, -1, -1};
+    const std::uint32_t slot = (a - 0x10008000u) >> 10;
+    if (slot >= 24u || (a & 0x300u)) return -1;
+    return kOf[slot];
+}
+
 
 std::uint64_t g_starts[10];
 bool g_mfifo_waiting = false;
@@ -273,14 +285,29 @@ void finish(int ch) {
 
 void spr_to_ram(Channel &c, std::uint32_t qwc) {
     const bool wrap = mfifo_channel() >= 0;
-    for (std::uint32_t i = 0; i < qwc; ++i) {
+    for (std::uint32_t i = 0; i < qwc;) {
         const std::uint32_t at = wrap ? ring(c.madr + i * 16) : c.madr + i * 16;
-        std::memcpy(target(at), g_spr + ((c.sadr + i * 16) & (kScratchpadSize - 1)), 16);
+        const std::uint32_t from = (c.sadr + i * 16) & (kScratchpadSize - 1);
+        // (into main memory, which it nearly always is: the quadwords up to where the scratchpad, the ring or main
+        // memory ends, in one copy. Tekken 5 sends every packet of a frame to VIF1 this way.)
+        if (!(at & 0x80000000u) && (at & 0x7FFF0000u) != 0x11000000u) {
+            const std::uint32_t place = at & (kRamSize - 16);
+            std::uint32_t run = std::min(qwc - i, (kScratchpadSize - from) >> 4);
+            run = std::min(run, (kRamSize - place) >> 4);
+            if (wrap) run = std::min(run, ((g_rbsr - (at & g_rbsr)) >> 4) + 1);
+            if (run == 0) run = 1;
+            std::memcpy(g_ram + place, g_spr + from, static_cast<std::size_t>(run) * 16);
+            watch_span(at, run * 16, "dma:spr_to_ram");
+            i += run;
+            continue;
+        }
+        std::memcpy(target(at), g_spr + from, 16);
         if (g_watch_on) [[unlikely]] {
             char via[48];
-            std::snprintf(via, sizeof via, "dma:spr_to_ram from 0x%08X", kScratchpadBase + ((c.sadr + i * 16) & (kScratchpadSize - 1)));
+            std::snprintf(via, sizeof via, "dma:spr_to_ram from 0x%08X", kScratchpadBase + from);
             watch_span(at, 16, via);
         }
+        ++i;
     }
     c.sadr = (c.sadr + qwc * 16) & (kScratchpadSize - 1);
 }
@@ -305,7 +332,7 @@ void run_from_spr_chain() {
         if (cnts) stall_at = c.madr, stall_moves = true;
     }
     for (int guard = 0; !end && guard < 1'000'000; ++guard) {
-        const auto tag = load<std::uint64_t>(g_spr + (c.sadr & (kScratchpadSize - 1)));
+        const std::uint64_t tag = load<std::uint64_t>(g_spr + (c.sadr & (kScratchpadSize - 1)));
         c.sadr = (c.sadr + 16) & (kScratchpadSize - 1);
         c.chcr = (c.chcr & 0xFFFFu) | (static_cast<std::uint32_t>(tag >> 16) << 16);
         const std::uint32_t qwc = static_cast<std::uint32_t>(tag) & 0xFFFFu;
@@ -405,7 +432,48 @@ bool chain_ends_after_current(const Channel &c) {
     return id == 0 || id == 7 || ((c.chcr & 0x80u) && (c.chcr & 0x80000000u));
 }
 
+ListHook g_list_hook = nullptr;
+// (ListTaken::again: the list the hook is asked about once more when channel 1's chain goes on)
+bool g_list_again = false;
+std::uint32_t g_list_again_at = 0;
+
+// The hook asked about the list a call tag of channel 1's chain named (`addr_full`, the chain's TADR by now), and the
+// chain's registers left as the tags it took would have left them. True: the chain is paused.
+bool list_hook_run(int ch, Channel &c, std::uint32_t addr_full) {
+    const std::uint32_t list = addr_full & (kRamSize - 16);
+    ListTaken taken;
+    taken.next = taken.last = list;
+    g_list_hook(list, taken);
+    if (taken.again) {
+        g_list_again = true;
+        g_list_again_at = addr_full;
+        pause(ch, false);
+        return true;
+    }
+    if (taken.next != list) {
+        const std::uint64_t last = load<std::uint64_t>(g_ram + taken.last);
+        const std::uint32_t last_id = static_cast<std::uint32_t>(last >> 28) & 7u, last_qwc = static_cast<std::uint32_t>(last) & 0xFFFFu;
+        const std::uint32_t last_at = addr_full + (taken.last - list);
+        c.chcr = (c.chcr & 0xFFFFu) | (static_cast<std::uint32_t>(last >> 16) << 16);
+        const std::uint32_t last_data = last_id == 3 ? ((static_cast<std::uint32_t>(last >> 32) & 0x7FFFFFF0u) | (static_cast<std::uint32_t>(last >> 63) << 31)) : last_at + 16;
+        c.madr = last_data + last_qwc * 16;
+        if (taken.returned) {
+            const std::uint32_t asp = (c.chcr >> 4) & 3u;
+            c.tadr = c.asr[asp - 1];
+            c.chcr = (c.chcr & ~0x30u) | ((asp - 1) << 4);
+        } else {
+            c.tadr = addr_full + (taken.next - list);
+        }
+        if (taken.stalled) {
+            pause(ch, false);
+            return true;
+        }
+    }
+    return false;
+}
+
 void run_chain(int ch) {
+    const phase::Scope phase_scope(ch == 1 ? phase::kVif1Chain : phase::kGifChain);
     Channel &c = g_ch[ch];
     const bool mfifo = ch == mfifo_channel();
     if (c.qwc) {
@@ -435,23 +503,37 @@ void run_chain(int ch) {
             return;
         }
     }
+    if (ch == 1 && g_list_again) {
+        // (the list the hook would not take while VIF1 was stalled: asked about again, the chain where its call left it)
+        g_list_again = false;
+        if (g_list_hook && c.tadr == g_list_again_at && list_hook_run(ch, c, g_list_again_at)) return;
+    }
     const bool tte = c.chcr & 0x40u, tie = c.chcr & 0x80u;
+    // (the ring's registers and where channel 8 has written to: nothing writes them while the chain runs)
+    const std::uint32_t rbor = g_rbor, rbsr = g_rbsr;
+    const auto ring = [rbor, rbsr](std::uint32_t a) { return rbor | (a & rbsr); };
+    const std::uint32_t written_to = ring(g_ch[8].madr);
     for (int guard = 0; guard < 1'000'000; ++guard) {
-        if (mfifo && ring(c.tadr) == ring(g_ch[8].madr)) {
+        if (mfifo && ring(c.tadr) == written_to) {
             g_mfifo_waiting = true;
             return;
         }
-        const std::uint8_t *tagp = source(c.tadr);
+        // (a tag in main memory, as nearly all are, without the look at the vector units' window)
+        const std::uint32_t tadr = c.tadr;
+        const std::uint8_t *tagp = !(tadr & 0x80000000u) && (tadr & 0x7FFF0000u) != 0x11000000u ? g_ram + (tadr & (kRamSize - 16)) : source(tadr);
         // DMA tags are little-endian. Forward the payload unchanged, including
         // the two upper tag words that may span a pending VIF command.
-        const auto tag = load<std::uint64_t>(tagp);
+        const std::uint64_t tag = load<std::uint64_t>(tagp);
         c.chcr = (c.chcr & 0xFFFFu) | (static_cast<std::uint32_t>(tag >> 16) << 16);
         const std::uint32_t qwc = static_cast<std::uint32_t>(tag) & 0xFFFFu;
         const std::uint32_t id = static_cast<std::uint32_t>(tag >> 28) & 7u;
         const bool irq = (tag >> 31) & 1u;
         const std::uint32_t addr = static_cast<std::uint32_t>(tag >> 32) & 0x7FFFFFF0u;
         const std::uint32_t addr_full = addr | (static_cast<std::uint32_t>(tag >> 63) << 31);
-        if (tte && (ch == 0 || ch == 1)) {
+        // (to VIF1 with the tag transfer enabled, the tag's words and its data go together where the data lies whole in
+        // main memory: below, once the tag says where)
+        const bool tagged = tte && ch == 1;
+        if (tte && ch == 0) {
             // The upper 64 bits of the tag go to the unit as two words, nothing else. (Padding them to a quadword with two zero words
             // looked harmless, since a zero word is a NOP, but a command still waiting for its data takes those words as data:
             // Tekken 5 sends an UNPACK across a tag, and the two extra words pushed its last two data words out as commands.)
@@ -510,7 +592,32 @@ void run_chain(int ch) {
                 std::memcpy(w, f, 16);
                 std::fprintf(stderr, "[dma1-data] %08X: %08X %08X %08X %08X | %g %g %g %g\n", data + i * 16, w[0], w[1], w[2], w[3], f[0], f[1], f[2], f[3]);
             }
-        if (mfifo && (id == 1 || id == 7)) {
+        const bool in_ring = mfifo && (id == 1 || id == 7);
+        if (tagged) {
+            // (the data in one piece of main memory: not the scratchpad, not a vector unit's window, not across the
+            // ring's or the memory's end)
+            std::uint32_t q[2];
+            std::memcpy(q, tagp + 8, 8);
+            const bool whole = !(data & 0x80000000u) && (data & 0x7FFF0000u) != 0x11000000u && static_cast<std::size_t>(qwc) * 16 <= kRamSize - (data & (kRamSize - 16)) &&
+                               (!in_ring || qwc <= ((rbsr - (data & rbsr)) >> 4) + 1);
+            c.madr = in_ring ? ring(data + qwc * 16) : data + qwc * 16;
+            if (whole) {
+                // (it says itself whether the unit is stalled with its FIFO full)
+                if (vif::transfer_tagged(1, q, g_ram + (data & (kRamSize - 16)), qwc)) {
+                    pause(ch, end || (tie && irq));
+                    return;
+                }
+                if (end || (tie && irq)) break;
+                if (id == 5 && !qwc && g_list_hook && !mfifo && !(addr_full & 0x80000000u) && (addr_full & 0x7FFF0000u) != 0x11000000u) {
+                    // (a list a game reads itself, dmac.hpp)
+                    if (list_hook_run(ch, c, addr_full)) return;
+                }
+                continue;
+            }
+            vif::transfer_words(1, q, 2);
+            if (in_ring) deliver_ring(ch, data, qwc);
+            else deliver(ch, data, qwc);
+        } else if (in_ring) {
             deliver_ring(ch, data, qwc);
             c.madr = ring(data + qwc * 16);
         } else {
@@ -561,6 +668,7 @@ void start(int ch) {
         else ipu::dma_started(ch);
         return;
     }
+    const spans::Span span(ch == 1 ? spans::kDmaVif1 : ch == 2 ? spans::kDmaGif : spans::kDmaOther);
     if (chain_mode(c) && ch == 8) run_from_spr_chain();
     else if (chain_mode(c)) run_chain(ch);
     else run_normal(ch);
@@ -599,7 +707,7 @@ bool ipu_pull(std::uint8_t *qword) {
             finish(4);
             return false;
         }
-        const auto tag = load<std::uint64_t>(source(c.tadr));
+        const std::uint64_t tag = load<std::uint64_t>(source(c.tadr));
         c.chcr = (c.chcr & 0xFFFFu) | (static_cast<std::uint32_t>(tag >> 16) << 16);
         const std::uint32_t qwc = static_cast<std::uint32_t>(tag) & 0xFFFFu;
         const std::uint32_t id = static_cast<std::uint32_t>(tag >> 28) & 7u;
@@ -720,8 +828,7 @@ std::uint32_t read(std::uint32_t a) {
     case 0x1000E060u: return g_stadr;
     default: break;
     }
-    for (int ch = 0; ch < 10; ++ch) {
-        if (a < kBase[ch] || a >= kBase[ch] + 0x100u) continue;
+    if (const int ch = channel_of(a); ch >= 0) {
         const Channel &c = g_ch[ch];
         static const bool trace = std::getenv("PS2_TRACE_DMA") != nullptr;
         if (trace && ch == 4)
@@ -758,8 +865,7 @@ void write(std::uint32_t a, std::uint32_t v) {
         return;
     default: break;
     }
-    for (int ch = 0; ch < 10; ++ch) {
-        if (a < kBase[ch] || a >= kBase[ch] + 0x100u) continue;
+    if (const int ch = channel_of(a); ch >= 0) {
         Channel &c = g_ch[ch];
         switch (a - kBase[ch]) {
         case 0x00: {
@@ -802,6 +908,8 @@ void write(std::uint32_t a, std::uint32_t v) {
 
 namespace ps2::dmac {
 
+void set_list_hook(ListHook hook) { g_list_hook = hook; }
+
 void state(ps2::state::Stream &s) {
     s.tag("dmac");
     s.pod(g_ch);
@@ -813,6 +921,7 @@ void state(ps2::state::Stream &s) {
     s.pod(g_stadr);
     s.pod(g_enable);
     if (s.loading()) {
+        g_list_again = false;
         const int mch = mfifo_channel();
         g_mfifo_waiting = mch >= 0 && (g_ch[mch].chcr & 0x100u) && !g_ch[mch].paused && !g_ch[mch].qwc
             && ring(g_ch[mch].tadr) == ring(g_ch[8].madr);

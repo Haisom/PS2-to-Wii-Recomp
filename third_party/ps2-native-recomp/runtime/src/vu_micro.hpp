@@ -18,6 +18,8 @@ void run(int unit, std::uint32_t address);
 std::uint32_t tpc(int unit);
 void set_tops(std::uint32_t top, std::uint32_t itop);
 void code_changed(int unit);
+// (only the bytes first to last of the code memory changed)
+void code_changed(int unit, std::uint32_t first, std::uint32_t last);
 bool vu0_polling();
 void vu0_vi_written(unsigned reg);
 void cancel_vu0_poll();

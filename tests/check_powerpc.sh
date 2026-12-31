@@ -15,7 +15,7 @@ check_fixture() {
     qemu-ppc "$scratch/$name"
 }
 
-check_fixture guest_order tests/fixtures/guest_order.cpp
+check_fixture guest_order tests/fixtures/guest_order.cpp -UPS2WII_WII  # (the byte order follows the compiler, not the build)
 echo "Passed big-endian guest memory and register lane checks"
 check_fixture dma_vif tests/fixtures/dma_vif.cpp "$runtime/src/vif.cpp"
 echo "Passed big-endian DMA tag, VIF UNPACK, split stream, MPG and DIRECT checks"

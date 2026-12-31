@@ -2,6 +2,10 @@
 #include "kernel.hpp"
 #include "ps2/memory.hpp"
 
+#include "ps2/iop_blocks.hpp"
+
+#include <algorithm>
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -11,7 +15,9 @@
 
 namespace ps2::iop {
 
+#ifndef PS2_GUEST_MEMORY_EXTERNAL  // (memory.cpp: placed by the port)
 alignas(64) std::uint8_t g_ram[kRamSize + 16];
+#endif
 Cpu g_cpu;
 
 namespace {
@@ -84,7 +90,31 @@ struct Decoded {
 };
 static_assert(sizeof(Decoded) == 8);
 
+// PS2_IOP_PAGED_TABLES (a machine with little memory, the Wii): the table of decoded instructions and the table of block starts are
+// made a 4 KiB page of code at a time, when code first runs there, instead of 6 MiB of arrays for the whole of the IOP's memory.
+#ifdef PS2_IOP_PAGED_TABLES
+Decoded *g_decoded_pages[kRamSize / 4096];
+[[gnu::noinline]] Decoded *new_decoded_page(std::uint32_t page) {
+    return g_decoded_pages[page] = static_cast<Decoded *>(std::calloc(1024, sizeof(Decoded)));
+}
+inline Decoded &decoded_at(std::uint32_t word) {
+    Decoded *page = g_decoded_pages[word >> 10];
+    if (!page) [[unlikely]] page = new_decoded_page(word >> 10);
+    return page[word & 1023u];
+}
+// (the pages go back to the heap when the blocks are dropped: what was decoded is decoded again where code still
+// runs, and the code of a start that ran once, half a megabyte of pages on the Wii, is not kept through the game)
+inline void drop_decoded() {
+    for (Decoded *&page : g_decoded_pages) {
+        std::free(page);
+        page = nullptr;
+    }
+}
+#else
 Decoded g_decoded[kRamSize / 4];
+inline Decoded &decoded_at(std::uint32_t word) { return g_decoded[word]; }
+inline void drop_decoded() {}
+#endif
 
 Decoded decode(std::uint32_t w) {
     const auto rs = static_cast<std::uint8_t>((w >> 21) & 31u), rt = static_cast<std::uint8_t>((w >> 16) & 31u),
@@ -173,22 +203,98 @@ struct BlockHead {
     std::uint16_t words;         // words kept to check (n, or 1 for an empty block)
     std::uint32_t succ_pc[2];    // the last block that followed it: on falling through [0] or on a jump [1], by virtual pc ...
     std::uint32_t succ_at[2];    // ... and its arena index (0: none)
+    compiled::Block native;      // the block as C++ (ioprecomp), when the game's build has one made of these words here
+    std::uint32_t runs;          // (PS2_IOP_BLOCK_DUMP: how often it was entered)
 };
-constexpr std::uint32_t kHeadOps = 4;
+constexpr std::uint32_t kHeadOps = sizeof(BlockHead) / sizeof(BlockOp);
 static_assert(sizeof(BlockHead) == kHeadOps * sizeof(BlockOp));
 
 constexpr unsigned kMaxBlock = 64;
-constexpr std::size_t kMaxArena = 1u << 22;  // 32 MB; then every block is dropped and built again when next run
 
-std::uint32_t g_block_at[kRamSize / 4];  // arena index of the block that starts at that word, 0 = none yet
+// arena index of the block that starts at that word, 0 = none yet
+#ifdef PS2_IOP_PAGED_TABLES
+std::uint32_t *g_block_pages[kRamSize / 4096];
+inline std::uint32_t block_at(std::uint32_t word) {
+    const std::uint32_t *page = g_block_pages[word >> 10];
+    return page ? page[word & 1023u] : 0u;
+}
+inline void set_block_at(std::uint32_t word, std::uint32_t at) {
+    std::uint32_t *&page = g_block_pages[word >> 10];
+    if (!page) page = static_cast<std::uint32_t *>(std::calloc(1024, sizeof(std::uint32_t)));
+    page[word & 1023u] = at;
+}
+inline void clear_block_at() {
+    // (given back, not zeroed: see drop_decoded)
+    for (std::uint32_t *&page : g_block_pages) {
+        std::free(page);
+        page = nullptr;
+    }
+}
+// (256 KB of block operations; then every block is dropped and built again when next run. A megabyte, grown as a
+// vector grows, was asked for in one piece of 872 KB beside the 436 KB it held while Tekken 5 started on the Wii, and
+// the heap had no such piece; the sound driver's blocks of a fight are 140 KB. Taken once, whole: build_block.)
+constexpr std::size_t kMaxArena = 1u << 15;
+constexpr bool kArenaFixed = true;
+// (and not the heap's room but the program's own: the console's heap is mostly in MEM2, where a line that is not in
+// the cache costs three times what one of MEM1 does, and the executor reads a block's head every time it enters one,
+// 4,400 times a frame of Tekken 5's sound driver: 1,800 lines of MEM2 a frame were this. What a vector is asked here.)
+struct FixedArena {
+    alignas(32) BlockOp room[kMaxArena + kHeadOps + kMaxBlock + 2];
+    std::size_t used = 1;
+    BlockOp *data() { return room; }
+    std::size_t size() const { return used; }
+    std::size_t capacity() const { return sizeof room / sizeof room[0]; }
+    void reserve(std::size_t) {}
+    void resize(std::size_t n) {
+        if (n > used) std::memset(static_cast<void *>(room + used), 0, (n - used) * sizeof(BlockOp));
+        used = n;
+    }
+};
+FixedArena g_arena;                      // index 0 is never a block
+#else
+std::uint32_t g_block_at[kRamSize / 4];
+inline std::uint32_t block_at(std::uint32_t word) { return g_block_at[word]; }
+inline void set_block_at(std::uint32_t word, std::uint32_t at) { g_block_at[word] = at; }
+inline void clear_block_at() { std::memset(g_block_at, 0, sizeof g_block_at); }
+constexpr std::size_t kMaxArena = 1u << 22;  // 32 MB; then every block is dropped and built again when next run
+constexpr bool kArenaFixed = false;
 std::vector<BlockOp> g_arena(1);         // index 0 is never a block
+#endif
 std::uint32_t g_generation = 0;          // goes up when the arena is dropped
-// A block's words are compared with RAM only when RAM may have changed since the last time: g_epoch goes up when the interpreter is
-// entered, after every call out of it (whatever that call wrote), and when one of its own stores writes into a 64-byte line that
-// holds a block (g_code_lines, set when a block is built). While g_epoch stays the same, nothing has written a block's words.
-std::uint64_t g_epoch = 1;
-std::uint64_t g_code_lines[kRamSize / 64 / 64];
-inline bool code_line(std::uint32_t q) { return (g_code_lines[q >> 12] >> ((q >> 6) & 63u)) & 1u; }
+// A block's words are compared with RAM only when RAM may have changed since the last time: g_epoch goes up when a store of the
+// interpreter's own, or a write from outside it (iop.hpp, ram_w and ram_written: the library functions, the SIF's copies, the sound
+// chip's DMA, a state loaded), meets a 64-byte line that holds a block (g_code_lines, set when a block is built). While g_epoch
+// stays the same, nothing has written a block's words. PS2_IOP_CHECK_BLOCKS=1 compares every block every time it is entered and
+// stops the run on one that changed unseen (a writer that does not say so).
+// (both in ps2/iop_blocks.hpp: a compiled block's stores keep them as the interpreter's do)
+using compiled::g_code_lines;
+using compiled::g_epoch;
+inline bool code_line(std::uint32_t q) { return g_code_lines[q >> 6] != 0; }
+
+// The compiled blocks of the game's build, by where they start (several can start at one place: what a module loaded
+// there later made of it).
+std::vector<const compiled::Info *> g_compiled;
+bool g_compiled_sorted = true;
+
+compiled::Block find_compiled(std::uint32_t p, unsigned n, const BlockOp *ops) {
+    if (g_compiled.empty() || n == 0) return nullptr;
+    // PS2_IOP_NATIVE=0: every block interpreted (to compare)
+    static const bool off = std::getenv("PS2_IOP_NATIVE") && std::getenv("PS2_IOP_NATIVE")[0] == '0';
+    if (off) return nullptr;
+    if (!g_compiled_sorted) {
+        std::stable_sort(g_compiled.begin(), g_compiled.end(), [](const compiled::Info *a, const compiled::Info *b) { return a->p < b->p; });
+        g_compiled_sorted = true;
+    }
+    auto it = std::lower_bound(g_compiled.begin(), g_compiled.end(), p, [](const compiled::Info *a, std::uint32_t at) { return a->p < at; });
+    for (; it != g_compiled.end() && (*it)->p == p; ++it) {
+        const compiled::Info &info = **it;
+        if (info.n != n) continue;
+        unsigned i = 0;
+        while (i < n && info.words[i] == ops[i].w) ++i;
+        if (i == n) return info.run;
+    }
+    return nullptr;
+}
 
 inline BlockHead &head(std::uint32_t at) { return *reinterpret_cast<BlockHead *>(g_arena.data() + at); }
 
@@ -196,8 +302,9 @@ bool in_block(std::uint8_t op) { return op != kSyscall && op != kBreak && op != 
 bool ends_block(std::uint8_t op) { return (op >= kJr && op <= kJalr) || (op >= kRegimm && op <= kBgtz); }
 
 void drop_blocks() {
-    std::memset(g_block_at, 0, sizeof g_block_at);
-    std::memset(g_code_lines, 0, sizeof g_code_lines);
+    clear_block_at();
+    drop_decoded();
+    std::memset(g_code_lines, 0, kRamSize / 64);
     g_arena.resize(1);
     ++g_generation;
 }
@@ -206,6 +313,8 @@ void drop_blocks() {
 // an Op to its block label and kBad to the block's end, as offsets from the first label
 std::uint32_t build_block(std::uint32_t p, const std::int16_t *code) {
     if (g_arena.size() > kMaxArena) drop_blocks();
+    // (the arena's room all at once where memory is short: it never moves, and never asks for twice itself)
+    if (kArenaFixed && g_arena.capacity() < kMaxArena + kHeadOps + kMaxBlock + 2) g_arena.reserve(kMaxArena + kHeadOps + kMaxBlock + 2);
     const std::uint32_t first = p >> 2, last = kRamSize / 4;
     unsigned n = 0;
     while (n < kMaxBlock && first + n < last) {
@@ -222,15 +331,16 @@ std::uint32_t build_block(std::uint32_t p, const std::int16_t *code) {
     }
     const auto at = static_cast<std::uint32_t>(g_arena.size());
     g_arena.resize(at + kHeadOps + n + 1);
-    head(at) = BlockHead{g_epoch, p, static_cast<std::uint16_t>(n), static_cast<std::uint16_t>(n ? n : 1), {0, 0}, {0, 0}};
+    head(at) = BlockHead{g_epoch, p, static_cast<std::uint16_t>(n), static_cast<std::uint16_t>(n ? n : 1), {0, 0}, {0, 0}, nullptr, 0};
     BlockOp *ops = g_arena.data() + at + kHeadOps;
     for (unsigned i = 0; i < n; ++i) {
         const std::uint32_t w = ram32(p + i * 4);
         ops[i] = BlockOp{w, code[decode(w).op], static_cast<std::uint8_t>(i), 0};
     }
     ops[n] = BlockOp{n ? 0u : ram32(p), code[kBad], static_cast<std::uint8_t>(n), 0};
-    for (std::uint32_t q = p; q < p + (n ? n : 1) * 4; q += 4) g_code_lines[q >> 12] |= std::uint64_t{1} << ((q >> 6) & 63u);
-    g_block_at[first] = at;
+    head(at).native = find_compiled(p, n, ops);
+    for (std::uint32_t q = p; q < p + (n ? n : 1) * 4; q += 4) g_code_lines[q >> 6] = 1;
+    set_block_at(first, at);
     return at;
 }
 
@@ -241,13 +351,66 @@ inline bool block_valid(std::uint32_t at) {
     const std::uint8_t *have = g_ram + h.p;
     std::uint32_t diff = 0;
     for (unsigned i = 0; i < h.words; ++i) {
-        std::uint32_t x;
-        x = ps2::load<std::uint32_t>(have + i * 4);
-        diff |= x ^ want[i].w;
+        diff |= load<std::uint32_t>(have + i * 4) ^ want[i].w;
     }
     return diff == 0;
 }
 
+// PS2_IOP_BLOCK_DUMP=<file>: the blocks that ran and how often, as the run ends (what ioprecomp makes its C++ of): a
+// line a block, its place, its size, how often it was entered and its words.
+struct BlockDump {
+    const char *const path = std::getenv("PS2_IOP_BLOCK_DUMP");
+    ~BlockDump() {
+        if (!path) return;
+        std::FILE *f = std::fopen(path, "w");
+        if (!f) return;
+        for (std::size_t at = 1; at + kHeadOps < g_arena.size();) {
+            const BlockHead &h = head(static_cast<std::uint32_t>(at));
+            const BlockOp *ops = g_arena.data() + at + kHeadOps;
+            if (h.n && h.runs) {
+                std::fprintf(f, "%08X %u %u", h.p, h.n, h.runs);
+                for (unsigned i = 0; i < h.n; ++i) std::fprintf(f, " %08X", ops[i].w);
+                std::fprintf(f, "\n");
+            }
+            at += kHeadOps + h.n + 1u;
+        }
+        std::fclose(f);
+    }
+} g_block_dump;
+
+}
+
+namespace compiled {
+
+std::uint64_t g_epoch = 1;
+std::uint8_t g_code_lines[kRamSize / 64];
+
+void add(const Info *blocks, std::size_t count) {
+    for (std::size_t i = 0; i < count; ++i) g_compiled.push_back(blocks + i);
+    g_compiled_sorted = false;
+}
+
+}
+
+static_assert(offsetof(Cpu, hi) == 32 * 4 && offsetof(Cpu, lo) == 33 * 4, "a compiled block has hi and lo after the registers");
+
+// (iop.hpp) A write from outside the interpreter: where it meets a line that holds a block's words, every block is
+// compared with the memory again before it runs.
+void ram_written(std::uint32_t at, std::uint32_t bytes) {
+    if (!bytes) return;
+    at &= kRamSize - 1;
+    const std::uint32_t lines = kRamSize / 64;
+    const std::uint32_t first = at >> 6;
+    const std::uint64_t last = (std::uint64_t{at} + bytes - 1) >> 6;
+    if (last - first >= lines) {
+        ++g_epoch;
+        return;
+    }
+    for (std::uint64_t line = first; line <= last; ++line)
+        if (g_code_lines[line & (lines - 1)]) {
+            ++g_epoch;
+            return;
+        }
 }
 
 // The one-by-one loop is threaded: every operation ends in its own copy of "next instruction" (DISPATCH) and jumps straight to the
@@ -258,6 +421,8 @@ void execute(Cpu &c, std::int64_t &budget_out) {
     static const bool probing = load_probes();
     // PS2_IOP_BLOCKS=0: every instruction one by one, as before the blocks (to compare); PS2_IOP_PROBE needs that too
     static const bool blocks = !probing && !(std::getenv("PS2_IOP_BLOCKS") && std::getenv("PS2_IOP_BLOCKS")[0] == '0');
+    static const bool counting = g_block_dump.path != nullptr;
+    static const bool checking = std::getenv("PS2_IOP_CHECK_BLOCKS") != nullptr;
     static void *const kCode[] = {
         &&op_nop, &&op_sll, &&op_srl, &&op_sra, &&op_sllv, &&op_srlv, &&op_srav, &&op_jr, &&op_jalr, &&op_syscall, &&op_break,
         &&op_mfhi, &&op_mthi, &&op_mflo, &&op_mtlo, &&op_mult, &&op_multu, &&op_div, &&op_divu,
@@ -287,7 +452,7 @@ void execute(Cpu &c, std::int64_t &budget_out) {
         return off;
     }();
     const char *const block_code = static_cast<const char *>(kBlockCode[0]);
-    ++g_epoch;  // anything may have written RAM since the last call
+    // (what was written to RAM since the last call said so: ram_written)
     std::int64_t budget = budget_out;
     std::uint32_t next = c.pc, after = c.npc;  // c.pc and c.npc
     std::uint32_t *const r = c.r;
@@ -300,7 +465,9 @@ void execute(Cpu &c, std::int64_t &budget_out) {
     std::uint32_t cur_at = 0, from_at = 0, from_slot = 0, from_generation = 0, at = 0;
 
 #define SAVE() (c.pc = next, c.npc = after)
-#define LOAD() (next = c.pc, after = c.npc, ++g_epoch)  // after every call out of the interpreter
+// (after every call out of the interpreter: what it wrote to RAM, it said: ram_written)
+#define LOAD() (next = c.pc, after = c.npc)
+#define LOAD_HW(p) ((void)(p), next = c.pc, after = c.npc)
 #define LEAVE()                                                                                                                  \
     do {                                                                                                                         \
         SAVE();                                                                                                                  \
@@ -325,7 +492,7 @@ void execute(Cpu &c, std::int64_t &budget_out) {
         }                                                                                                                        \
         const std::uint32_t p_ = phys(pc);                                                                                       \
         if (p_ < 0x00800000u) [[likely]] {                                                                                       \
-            Decoded &e_ = g_decoded[(p_ & (kRamSize - 1)) >> 2];                                                                 \
+            Decoded &e_ = decoded_at((p_ & (kRamSize - 1)) >> 2);                                                                \
             const std::uint32_t w_ = ram32(p_);                                                                                  \
             if (e_.word != w_) [[unlikely]] e_ = decode(w_);                                                                     \
             d = e_;                                                                                                              \
@@ -351,13 +518,11 @@ void execute(Cpu &c, std::int64_t &budget_out) {
     do {                                                                                                                         \
         const std::uint32_t a_ = (a), p_ = phys(a_);                                                                             \
         if (p_ < 0x00800000u) [[likely]] {                                                                                       \
-            type v_;                                                                                                             \
-            v_ = ps2::load<type>(g_ram + (p_ & (kRamSize - 1)));                                                       \
-            out = v_;                                                                                                            \
+            out = load<type>(g_ram + (p_ & (kRamSize - 1)));                                                                     \
         } else {                                                                                                                 \
             SAVE();                                                                                                              \
             out = slow(a_);                                                                                                      \
-            LOAD();                                                                                                              \
+            LOAD_HW(p_);                                                                                                         \
         }                                                                                                                        \
     } while (0)
 #define STORES(a, v, type, slow)                                                                                                 \
@@ -365,12 +530,12 @@ void execute(Cpu &c, std::int64_t &budget_out) {
         const std::uint32_t a_ = (a), p_ = phys(a_);                                                                             \
         const type v_ = static_cast<type>(v);                                                                                    \
         if (p_ < 0x00800000u && !g_watch_hi) [[likely]] {                                                                        \
-            ps2::store(g_ram + (p_ & (kRamSize - 1)), v_);                                                       \
+            store<type>(g_ram + (p_ & (kRamSize - 1)), v_);                                                                      \
             if (code_line(p_ & (kRamSize - 1)) || code_line((p_ + sizeof(type) - 1) & (kRamSize - 1))) ++g_epoch;                \
         } else {                                                                                                                 \
             SAVE();                                                                                                              \
             slow(a_, v_);                                                                                                        \
-            LOAD();                                                                                                              \
+            LOAD_HW(p_);                                                                                                         \
         }                                                                                                                        \
     } while (0)
 #define SIMM (static_cast<std::uint32_t>(simm(w)))
@@ -387,7 +552,7 @@ block: {
     const std::uint32_t p = phys(next);
     if (p >= 0x00800000u) [[unlikely]] goto step;
     const std::uint32_t q = p & (kRamSize - 1);
-    at = g_block_at[q >> 2];
+    at = block_at(q >> 2);
     if (at) [[likely]] {
         BlockHead &h = head(at);
         if (h.epoch != g_epoch) [[unlikely]] {
@@ -405,7 +570,7 @@ block: {
     }
 }
 enter: {
-    const BlockHead &h = head(at);
+    BlockHead &h = head(at);
     if (h.n == 0 || budget < h.n) goto step;
     budget -= h.n;
     bn = h.n;
@@ -415,6 +580,22 @@ enter: {
     bbytes = bn * 4;
     cur_at = at;
     e = g_arena.data() + at + kHeadOps;
+    if (counting) [[unlikely]] ++h.runs;
+    if (checking) [[unlikely]] {
+        if (!block_valid(at)) {
+            std::fprintf(stderr, "[iop] the block at %08X changed and nothing said so (PS2_IOP_CHECK_BLOCKS)\n", h.p);
+            std::abort();
+        }
+    }
+    if (h.native) {
+        // the block as C++: all of it, or up to an instruction that cannot be run here, which the block code below
+        // then finds as it is and gives to the one-by-one loop
+        const std::uint64_t out = h.native(r, base, bnext);
+        bnext = static_cast<std::uint32_t>(out >> 32);
+        const std::uint32_t done = static_cast<std::uint32_t>(out);
+        if (done == bn) goto b_end;
+        e += done;
+    }
     goto *(block_code + e->code);
 }
 step:
@@ -428,9 +609,13 @@ step:
 #define SIMM_E (static_cast<std::uint32_t>(simm(e->w)))
 // block code: every operation ends with BNEXT; GIVE_UP hands the instruction to the one-by-one loop (see above)
 // (the empty asm differs in every copy, so the compiler cannot fold the copies into one shared jump, which predicts worse)
+// (a NOP, a quarter of what a block holds, is stepped over: a jump through a register is one a translator of this code
+// has to look up every time. Comparing for the commonest operations before the jump was tried too, the block's end,
+// lw, addu, addiu, bne, sw and sll: the comparisons cost Dolphin more than the lookups they saved.)
 #define BNEXT()                                                                                                                  \
     do {                                                                                                                         \
         ++e;                                                                                                                     \
+        if (e->code == 0) ++e;                                                                                                   \
         asm volatile("" ::"i"(__COUNTER__));                                                                                     \
         goto *(block_code + e->code);                                                                                            \
     } while (0)
@@ -447,9 +632,7 @@ step:
     do {                                                                                                                         \
         const std::uint32_t p_ = phys(r[RS] + SIMM_E);                                                                        \
         if (p_ >= 0x00800000u) [[unlikely]] GIVE_UP(op);                                                                         \
-        type v_;                                                                                                                 \
-        v_ = ps2::load<type>(g_ram + (p_ & (kRamSize - 1)));                                                           \
-        out = v_;                                                                                                                \
+        out = load<type>(g_ram + (p_ & (kRamSize - 1)));                                                                         \
     } while (0)
 // a store into the block's own words (any of its bytes) gives up too, so the instruction it changes is run as it is now
 #define BSTORE_OK(p_, size) ((p_) < 0x00800000u && !g_watch_hi && (((p_) & (kRamSize - 1)) - bp + ((size) - 1u)) >= bbytes + ((size) - 1u))
@@ -458,7 +641,7 @@ step:
         const std::uint32_t p_ = phys(r[RS] + SIMM_E);                                                                        \
         if (!BSTORE_OK(p_, sizeof(type))) [[unlikely]] GIVE_UP(op);                                                              \
         const type v_ = static_cast<type>(v);                                                                                    \
-        ps2::store(g_ram + (p_ & (kRamSize - 1)), v_);                                                           \
+        store<type>(g_ram + (p_ & (kRamSize - 1)), v_);                                                                          \
         if (code_line(p_ & (kRamSize - 1)) || code_line((p_ + sizeof(type) - 1) & (kRamSize - 1))) ++g_epoch;                    \
     } while (0)
 #define BBRANCH_IF(cond)                                                                                                         \
@@ -707,6 +890,11 @@ op_hle:
     call_hle(c, w & 0x03FFFFFFu);
     LOAD();
     r[0] = 0;
+    if (kernel::g_wait_slice) [[unlikely]] {
+        // (the caller polls for time to pass: the slice is spent, as its loop would spend it)
+        kernel::g_wait_slice = false;
+        if (budget > 0) budget = 0;
+    }
     if (kernel::switch_pending()) LEAVE();
     DISPATCH();
 op_bad:
@@ -739,3 +927,6 @@ op_bad:
 }
 
 }
+
+// (a build without compiled blocks)
+__attribute__((weak)) void register_generated_iop() {}

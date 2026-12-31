@@ -1,12 +1,13 @@
 // Guest memory and registers hold little-endian values on the big-endian Wii. Check every width against bytes
 // assembled by hand, at every alignment, and check that register lanes of different widths see the same bytes.
 #include "ps2/memory.hpp"
+#include "ps2/vu_ops.hpp"
 
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <limits>
+#include <type_traits>
 
 namespace {
 
@@ -23,19 +24,31 @@ U assemble(const std::uint8_t *p) {
     return static_cast<U>(v);
 }
 
+// Integers have load and store. A float goes through its bits (loadf, storef).
+template <typename T>
+T get(const void *p) {
+    if constexpr (std::is_same_v<T, float>) return ps2::loadf(p);
+    else return ps2::load<T>(p);
+}
+template <typename T>
+void put(void *p, T v) {
+    if constexpr (std::is_same_v<T, float>) ps2::storef(p, v);
+    else ps2::store<T>(p, v);
+}
+
 template <typename T, typename U>
 void check_width(const char *what) {
     static_assert(sizeof(T) == sizeof(U));
     std::uint8_t bytes[32];
     for (std::size_t i = 0; i < sizeof bytes; ++i) bytes[i] = static_cast<std::uint8_t>(0x81u + 37u * i);
     for (std::size_t at = 0; at < 16; ++at) {
-        const T value = ps2::load<T>(bytes + at);
+        const T value = get<T>(bytes + at);
         U bits;
         std::memcpy(&bits, &value, sizeof bits);
         require(bits == assemble<U>(bytes + at), what);
         std::uint8_t out[32];
         std::memset(out, 0xA5, sizeof out);
-        ps2::store<T>(out + at, value);
+        put<T>(out + at, value);
         for (std::size_t i = 0; i < sizeof out; ++i) {
             const bool inside = i >= at && i < at + sizeof(T);
             require(out[i] == (inside ? bytes[i] : 0xA5), what);
@@ -59,7 +72,7 @@ int main() {
     std::uint8_t bytes[16], back[16];
     for (std::size_t i = 0; i < 16; ++i) bytes[i] = static_cast<std::uint8_t>(0x10u + i * 13u);
     ps2::Reg128 r;
-    ps2::load128(bytes, r);
+    ps2::load128(r, bytes);
     for (std::size_t i = 0; i < 16; ++i) require(r.b[i] == bytes[i], "byte lane");
     for (std::size_t i = 0; i < 8; ++i) require(r.h[i] == assemble<std::uint16_t>(bytes + i * 2), "halfword lane");
     for (std::size_t i = 0; i < 4; ++i) require(r.w[i] == assemble<std::uint32_t>(bytes + i * 4), "word lane");
@@ -71,5 +84,11 @@ int main() {
     require(std::memcmp(bytes, back, 16) == 0, "quadword round trip");
     r.f[1] = -1.5f;
     require(r.w[1] == 0xBFC00000u, "float lane bits");
+
+    // The recompiler names a vector program by a key it works out on the build machine. The Wii has to find the same one.
+    static std::uint8_t code[16384];
+    for (unsigned i = 0; i < sizeof code; ++i) code[i] = static_cast<std::uint8_t>(i * 7u + (i >> 8));
+    require(ps2::vu::program_key_moved(code, {0x100, 0x108, 0x110}, 0x108, 16383) == 0xC741FF31BD09A084ull, "VU1 program key");
+    require(ps2::vu::program_key(code, {0x100, 0x108, 0x110}, 0x108) == 0x2994E6086268536Aull, "VU0 program key");
     std::puts("guest order ok");
 }

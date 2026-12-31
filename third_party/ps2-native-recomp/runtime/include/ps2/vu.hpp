@@ -220,6 +220,16 @@ inline std::uint32_t rand_next(std::uint32_t r) {
 // The template argument says whether the MAC register and the low four status bits are wanted. The recompiler passes
 // 0 when the next thing that touches them, on the straight line after the instruction, is another instruction that
 // sets them (recomp::vu0_flags_dead). The sticky status bits are kept either way.
+#ifndef PS2_VU_SCALAR
+// (PS2_FAST_FP too: the four-lane forms do the console's exact arithmetic, the lane-by-lane ones what fpu.hpp is built for)
+#if (defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__) || defined(PS2_FAST_FP)
+#define PS2_VU_SCALAR 1
+#else
+#define PS2_VU_SCALAR 0
+#endif
+#endif
+#if !PS2_VU_SCALAR
+
 #if defined(__clang__) || defined(__GNUC__)
 #define PS2_VU4 inline __attribute__((always_inline))
 #else
@@ -259,10 +269,7 @@ PS2_VU4 unsigned tops(u32x4 m) {
 #if defined(__SSE2__) && (defined(__x86_64__) || defined(__i386__))
     return static_cast<unsigned>(__builtin_ia32_movmskps((f32x4)m));
 #else
-    unsigned result = 0;
-    for (unsigned lane = 0; lane < 4; ++lane)
-        result |= ((m[lane] >> 31) & 1u) << lane;
-    return result;
+    return vec_or((m >> 31) << u32x4{0u, 1u, 2u, 3u});
 #endif
 }
 
@@ -284,9 +291,7 @@ PS2_VU4 u32x4 add_flushed(u32x4 a, u32x4 b, u32x4 &bad) {
     const s32x4 cut = (s32x4)__builtin_ia32_psllv4si((s32x4)splat(~0u), (s32x4)diff);
     small &= (u32x4)(cut >> 1) & (u32x4)((s32x4)diff < 25);
 #else
-    s32x4 d;
-    for (unsigned lane = 0; lane < 4; ++lane)
-        d[lane] = static_cast<std::int32_t>(diff[lane] < 25u ? diff[lane] : 25u);
+    const s32x4 d = (s32x4)vec_min((s16x8)diff, (s16x8)splat(25u));
     const u32x4 pow2 = (u32x4)__builtin_convertvector((f32x4)(((u32x4)d + 127u) << 23), s32x4);
     small &= (u32x4)((s32x4)(0u - pow2) >> 1) & (u32x4)(d < 25);
 #endif
@@ -478,5 +483,209 @@ PS2_VU4 void ftoi4(Vu0Regs &v, unsigned dest, unsigned ft, unsigned fs, int frac
     const u32x4 most = (x >> 31) + 0x7FFFFFFFu;
     v4::keep(v, dest, ft, (whole & ~big) | (most & big));
 }
+
+#else  // PS2_VU_SCALAR
+// (the last three template arguments say which operands are known to be ordinary numbers, for the vector forms above: a lane
+// at a time there is nothing to save by it)
+
+// A big-endian host (or -DPS2_VU_SCALAR=1) keeps the lane-by-lane helpers above under the four-lane names: the
+// vector forms index lanes in host order, and Broadway has no four-lane vectors to gain from them.
+// F false: nothing can see the flags (recomp::vu0_flags_dead), so the lanes are written and no flag is worked out.
+// With PS2_FAST_FP the forms without flags go into the code that uses them: `dest` and the register numbers are constants
+// there, so what is left of an instruction is its lanes' arithmetic (a call with a loop over a mask took a tenth of the
+// Wii's frame in Tekken 5's fights). A product and the sum after it are cut back to the console's range once, together.
+// (A unit built for size, PS2_SMALL_CODE, keeps them calls.)
+#if defined(PS2_FAST_FP) && !defined(PS2_SMALL_CODE)
+#define PS2_VU4_INLINE [[gnu::always_inline]] inline
+#define PS2_VU4_LAMBDA __attribute__((always_inline))
+#else
+#define PS2_VU4_INLINE inline
+#define PS2_VU4_LAMBDA
+#endif
+#ifdef PS2_FAST_FP
+#define PS2_VU4_MADD(acc, s, t) fp::fast::u(fp::fast::f(acc) + fp::fast::f(s) * fp::fast::f(t))
+#define PS2_VU4_MSUB(acc, s, t) fp::fast::u(fp::fast::f(acc) - fp::fast::f(s) * fp::fast::f(t))
+#else
+#define PS2_VU4_MADD(acc, s, t) fp::add(acc, fp::mul(s, t))
+#define PS2_VU4_MSUB(acc, s, t) fp::sub(acc, fp::mul(s, t))
+#endif
+// A run of these sums as eerecomp writes it (codegen.cpp, vu_run): `text` is the run in paired singles with the
+// registers kept in the processor's float registers from one sum to the next (the Wii, with PS2_VU0_RUNS), the rest is
+// the same instructions as the calls below, which every other build runs. A run with sums of single lanes
+// (PS2_VU0_RUN_SETTLED) says when one of those made an infinity or a NaN, which the helpers of such lanes cut back:
+// it has stored nothing then, and the calls run. PS2_VU0_RUNS=2 runs both and compares what they leave in the
+// registers (vu0_run_check: a line for a run that differs).
+#if defined(__wii__) && defined(PS2_FAST_FP) && defined(PS2_VU0_RUNS)
+#define PS2_VU0_RUN_CLOBBERS "fr0", "fr1", "fr2", "fr3", "fr4", "fr5", "fr6", "fr7", "fr8", "fr9", "fr10", "fr11", "fr12", "fr13", "cr0", "memory"
+#define PS2_VU0_RUN_TEXT(text) __asm__ volatile(text : : [v] "b"(&c.vu0) : PS2_VU0_RUN_CLOBBERS)
+#define PS2_VU0_RUN_TEXT_SETTLED(text, ...) \
+    do { \
+        unsigned ps2_odd; \
+        __asm__ volatile(text : [odd] "=&r"(ps2_odd) : [v] "b"(&c.vu0) : PS2_VU0_RUN_CLOBBERS); \
+        if (ps2_odd) [[unlikely]] { __VA_ARGS__; } \
+    } while (0)
+#if PS2_VU0_RUNS == 2
+#define PS2_VU0_RUN_BOTH(pc, run, ...) \
+    do { \
+        const ps2::Vu0Regs ps2_before = c.vu0; \
+        run; \
+        const ps2::Vu0Regs ps2_after = c.vu0; \
+        c.vu0 = ps2_before; \
+        __VA_ARGS__; \
+        ps2::vu0_run_check(ps2_after, c.vu0, pc); \
+    } while (0)
+#define PS2_VU0_RUN(pc, text, ...) PS2_VU0_RUN_BOTH(pc, PS2_VU0_RUN_TEXT(text), __VA_ARGS__)
+#define PS2_VU0_RUN_SETTLED(pc, text, ...) PS2_VU0_RUN_BOTH(pc, PS2_VU0_RUN_TEXT_SETTLED(text, __VA_ARGS__), __VA_ARGS__)
+#else
+#define PS2_VU0_RUN(pc, text, ...) PS2_VU0_RUN_TEXT(text)
+#define PS2_VU0_RUN_SETTLED(pc, text, ...) PS2_VU0_RUN_TEXT_SETTLED(text, __VA_ARGS__)
+#endif
+#else
+#define PS2_VU0_RUN(pc, text, ...) do { __VA_ARGS__; } while (0)
+#define PS2_VU0_RUN_SETTLED(pc, text, ...) do { __VA_ARGS__; } while (0)
+#endif
+
+// On the Wii the same in Broadway's paired singles, for the forms that write xyzw or xyz (nearly all a game has): two
+// floats in a register, so an instruction is four loads, two operations and two stores, a third of the lane-by-lane
+// code, and small enough to stand in every unit. A register's lanes lie w, z, y, x in memory there (cpu.hpp), so one
+// pair is (y, x), the other (w, z); for xyz the old w is merged back before the store. Not cut back to the console's
+// range (an overflow stays an infinity until something else looks at it), and a multiply and add is fused.
+#if defined(__wii__) && defined(PS2_FAST_FP)
+namespace ps {
+enum Kind { k_add, k_sub, k_mul, k_madd, k_msub };
+#define PS2_PS_LOAD_S "psq_l 0,8(%[s]),0,0\n\tpsq_l 1,0(%[s]),0,0\n\t"
+#define PS2_PS_LOAD_T "psq_l 2,8(%[t]),0,0\n\tpsq_l 3,0(%[t]),0,0\n\t"
+#define PS2_PS_LOAD_A "psq_l 4,8(%[a]),0,0\n\tpsq_l 5,0(%[a]),0,0\n\t"
+#define PS2_PS_SPLAT "ps_merge00 2,%[b],%[b]\n\tps_merge00 3,%[b],%[b]\n\t"
+#define PS2_PS_KEEP_W "psq_l 6,0(%[d]),0,0\n\tps_merge01 1,6,1\n\t"
+#define PS2_PS_STORE "psq_st 0,8(%[d]),0,0\n\tpsq_st 1,0(%[d]),0,0"
+#define PS2_PS_RUN(text) __asm__ volatile(text : : [s] "b"(s), [t] "b"(t), [a] "b"(a), [d] "b"(d) : "fr0", "fr1", "fr2", "fr3", "fr4", "fr5", "fr6", "memory")
+#define PS2_PS_RUN_B(text) \
+    __asm__ volatile(text : : [s] "b"(s), [a] "b"(a), [d] "b"(d), [b] "f"(b) : "fr0", "fr1", "fr2", "fr3", "fr4", "fr5", "fr6", "memory")
+// d = s (op) t, or with BC the scalar b for t; madd and msub take the accumulator a as well. False: not a form for this
+// way (the caller does it lane by lane). d null: nothing is written (VF0 as the destination).
+template <int K, bool BC>
+[[gnu::always_inline]] inline bool op(unsigned dest, Reg128 *d, const Reg128 *s, const Reg128 *t, const Reg128 *a, float b) {
+    if (dest != 15u && dest != 14u) return false;
+    if (!d) return true;
+    const bool whole = dest == 15u;
+#define PS2_PS_BOTH(body) \
+    do { \
+        if (whole) PS2_PS_RUN(body PS2_PS_STORE); \
+        else PS2_PS_RUN(body PS2_PS_KEEP_W PS2_PS_STORE); \
+    } while (0)
+#define PS2_PS_BOTH_B(body) \
+    do { \
+        if (whole) PS2_PS_RUN_B(body PS2_PS_STORE); \
+        else PS2_PS_RUN_B(body PS2_PS_KEEP_W PS2_PS_STORE); \
+    } while (0)
+    if constexpr (!BC) {
+        (void)b;
+        if constexpr (K == k_add) PS2_PS_BOTH(PS2_PS_LOAD_S PS2_PS_LOAD_T "ps_add 0,0,2\n\tps_add 1,1,3\n\t");
+        else if constexpr (K == k_sub) PS2_PS_BOTH(PS2_PS_LOAD_S PS2_PS_LOAD_T "ps_sub 0,0,2\n\tps_sub 1,1,3\n\t");
+        else if constexpr (K == k_mul) PS2_PS_BOTH(PS2_PS_LOAD_S PS2_PS_LOAD_T "ps_mul 0,0,2\n\tps_mul 1,1,3\n\t");
+        else if constexpr (K == k_madd) PS2_PS_BOTH(PS2_PS_LOAD_S PS2_PS_LOAD_T PS2_PS_LOAD_A "ps_madd 0,0,2,4\n\tps_madd 1,1,3,5\n\t");
+        else PS2_PS_BOTH(PS2_PS_LOAD_S PS2_PS_LOAD_T PS2_PS_LOAD_A "ps_nmsub 0,0,2,4\n\tps_nmsub 1,1,3,5\n\t");
+    } else {
+        (void)t;
+        if constexpr (K == k_add) PS2_PS_BOTH_B(PS2_PS_LOAD_S PS2_PS_SPLAT "ps_add 0,0,2\n\tps_add 1,1,3\n\t");
+        else if constexpr (K == k_sub) PS2_PS_BOTH_B(PS2_PS_LOAD_S PS2_PS_SPLAT "ps_sub 0,0,2\n\tps_sub 1,1,3\n\t");
+        else if constexpr (K == k_mul) PS2_PS_BOTH_B(PS2_PS_LOAD_S "ps_muls0 0,0,%[b]\n\tps_muls0 1,1,%[b]\n\t");
+        else if constexpr (K == k_madd) PS2_PS_BOTH_B(PS2_PS_LOAD_S PS2_PS_LOAD_A "ps_madds0 0,0,%[b],4\n\tps_madds0 1,1,%[b],5\n\t");
+        else PS2_PS_BOTH_B(PS2_PS_LOAD_S PS2_PS_LOAD_A PS2_PS_SPLAT "ps_nmsub 0,0,2,4\n\tps_nmsub 1,1,3,5\n\t");
+    }
+#undef PS2_PS_BOTH
+#undef PS2_PS_BOTH_B
+    return true;
+}
+}  // namespace ps
+#define PS2_VU4_PS_FD(name) \
+    if (ps::op<ps::k_##name, false>(dest, fd ? &v.vf[fd] : nullptr, &v.vf[fs], &v.vf[ft], &v.acc, 0.0f)) return;
+#define PS2_VU4_PS_FD_BC(name) \
+    if (ps::op<ps::k_##name, true>(dest, fd ? &v.vf[fd] : nullptr, &v.vf[fs], &v.vf[fs], &v.acc, fp::fast::f(bc))) return;
+#define PS2_VU4_PS_ACC(name) if (ps::op<ps::k_##name, false>(dest, &v.acc, &v.vf[fs], &v.vf[ft], &v.acc, 0.0f)) return;
+#define PS2_VU4_PS_ACC_BC(name) if (ps::op<ps::k_##name, true>(dest, &v.acc, &v.vf[fs], &v.vf[fs], &v.acc, fp::fast::f(bc))) return;
+#else
+#define PS2_VU4_PS_FD(name)
+#define PS2_VU4_PS_FD_BC(name)
+#define PS2_VU4_PS_ACC(name)
+#define PS2_VU4_PS_ACC_BC(name)
+#endif
+
+template <typename Fn>
+PS2_VU4_INLINE void apply4(Vu0Regs &v, unsigned dest, unsigned fd, Fn f) {
+    if (!fd) return;
+    for (int i = 0; i < 4; ++i)
+        if (lane(dest, i)) v.vf[fd].w[i] = f(i);
+}
+template <typename Fn>
+PS2_VU4_INLINE void apply_acc(Vu0Regs &v, unsigned dest, Fn f) {
+    for (int i = 0; i < 4; ++i)
+        if (lane(dest, i)) v.acc.w[i] = f(i);
+}
+// (a lane's result is in its register before the next lane is worked out: the sources are read first where the
+// destination can be one of them)
+#define PS2_VU4_SCALAR_FD(name, expr) \
+    template <bool F, bool = false, bool = false, bool = false> PS2_VU4_INLINE void name##4(Vu0Regs &v, unsigned dest, unsigned fd, unsigned fs, unsigned ft) { \
+        if (F) { name(v, dest, fd, fs, ft); return; } \
+        PS2_VU4_PS_FD(name) \
+        const Reg128 sv = v.vf[fs], tv = v.vf[ft]; \
+        apply4(v, dest, fd, [&](int i) PS2_VU4_LAMBDA { const std::uint32_t s = sv.w[i], t = tv.w[i]; return expr; }); \
+    } \
+    template <bool F, bool = false, bool = false, bool = false> PS2_VU4_INLINE void name##bc4(Vu0Regs &v, unsigned dest, unsigned fd, unsigned fs, std::uint32_t bc) { \
+        if (F) { name##bc(v, dest, fd, fs, bc); return; } \
+        PS2_VU4_PS_FD_BC(name) \
+        const Reg128 sv = v.vf[fs]; \
+        apply4(v, dest, fd, [&](int i) PS2_VU4_LAMBDA { const std::uint32_t s = sv.w[i], t = bc; return expr; }); \
+    }
+#define PS2_VU4_SCALAR_ACC(name, expr) \
+    template <bool F, bool = false, bool = false, bool = false> PS2_VU4_INLINE void name##a4(Vu0Regs &v, unsigned dest, unsigned fs, unsigned ft) { \
+        if (F) { name##a(v, dest, fs, ft); return; } \
+        PS2_VU4_PS_ACC(name) \
+        apply_acc(v, dest, [&](int i) PS2_VU4_LAMBDA { const std::uint32_t s = v.vf[fs].w[i], t = v.vf[ft].w[i]; return expr; }); \
+    } \
+    template <bool F, bool = false, bool = false, bool = false> PS2_VU4_INLINE void name##abc4(Vu0Regs &v, unsigned dest, unsigned fs, std::uint32_t bc) { \
+        if (F) { name##abc(v, dest, fs, bc); return; } \
+        PS2_VU4_PS_ACC_BC(name) \
+        apply_acc(v, dest, [&](int i) PS2_VU4_LAMBDA { const std::uint32_t s = v.vf[fs].w[i], t = bc; return expr; }); \
+    }
+PS2_VU4_SCALAR_FD(add, fp::add(s, t))
+PS2_VU4_SCALAR_FD(sub, fp::sub(s, t))
+PS2_VU4_SCALAR_FD(mul, fp::mul(s, t))
+PS2_VU4_SCALAR_FD(madd, PS2_VU4_MADD(v.acc.w[i], s, t))
+PS2_VU4_SCALAR_FD(msub, PS2_VU4_MSUB(v.acc.w[i], s, t))
+PS2_VU4_SCALAR_ACC(add, fp::add(s, t))
+PS2_VU4_SCALAR_ACC(sub, fp::sub(s, t))
+PS2_VU4_SCALAR_ACC(mul, fp::mul(s, t))
+PS2_VU4_SCALAR_ACC(madd, PS2_VU4_MADD(v.acc.w[i], s, t))
+PS2_VU4_SCALAR_ACC(msub, PS2_VU4_MSUB(v.acc.w[i], s, t))
+#undef PS2_VU4_SCALAR_FD
+#undef PS2_VU4_SCALAR_ACC
+template <bool F, bool = false, bool = false, bool = false> inline void opmula4(Vu0Regs &v, unsigned fs, unsigned ft) {
+    if (F) { opmula(v, fs, ft); return; }
+    const Reg128 s = v.vf[fs], t = v.vf[ft];
+    v.acc.w[0] = fp::mul(s.w[1], t.w[2]);
+    v.acc.w[1] = fp::mul(s.w[2], t.w[0]);
+    v.acc.w[2] = fp::mul(s.w[0], t.w[1]);
+}
+template <bool F, bool = false, bool = false, bool = false> inline void opmsub4(Vu0Regs &v, unsigned fd, unsigned fs, unsigned ft) {
+    if (F) { opmsub(v, fd, fs, ft); return; }
+    const Reg128 s = v.vf[fs], t = v.vf[ft];
+    Reg128 r = v.vf[fd];
+    r.w[0] = fp::sub(v.acc.w[0], fp::mul(s.w[1], t.w[2]));
+    r.w[1] = fp::sub(v.acc.w[1], fp::mul(s.w[2], t.w[0]));
+    r.w[2] = fp::sub(v.acc.w[2], fp::mul(s.w[0], t.w[1]));
+    if (fd) v.vf[fd] = r;
+}
+inline void max4(Vu0Regs &v, unsigned dest, unsigned fd, unsigned fs, unsigned ft) { max(v, dest, fd, fs, ft); }
+inline void maxbc4(Vu0Regs &v, unsigned dest, unsigned fd, unsigned fs, std::uint32_t bc) { maxbc(v, dest, fd, fs, bc); }
+inline void mini4(Vu0Regs &v, unsigned dest, unsigned fd, unsigned fs, unsigned ft) { mini(v, dest, fd, fs, ft); }
+inline void minibc4(Vu0Regs &v, unsigned dest, unsigned fd, unsigned fs, std::uint32_t bc) { minibc(v, dest, fd, fs, bc); }
+inline void abs4(Vu0Regs &v, unsigned dest, unsigned ft, unsigned fs) { abs(v, dest, ft, fs); }
+inline void move4(Vu0Regs &v, unsigned dest, unsigned ft, unsigned fs) { move(v, dest, ft, fs); }
+inline void mr32_4(Vu0Regs &v, unsigned dest, unsigned ft, unsigned fs) { mr32(v, dest, ft, fs); }
+inline void ftoi4(Vu0Regs &v, unsigned dest, unsigned ft, unsigned fs, int fraction) { ftoi(v, dest, ft, fs, fraction); }
+
+#endif  // PS2_VU_SCALAR
 
 }

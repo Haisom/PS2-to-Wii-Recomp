@@ -99,6 +99,11 @@ struct Rend {
     Header header;
     std::uint32_t record_id, packet_addr, rpc_id, client_data, command, server_data, buffer, cbuffer;
 };
+inline void state_swap(Header &v) { ps2::state::swap_fields(v.size_word, v.dest, v.cid, v.opt); }
+inline void state_swap(Call &v) { ps2::state::swap_fields(v.header, v.record_id, v.packet_addr, v.rpc_id, v.client_data, v.rpc_number, v.send_size, v.recv, v.recv_size, v.recv_mode, v.server_data); }
+inline void state_swap(Rend &v) { ps2::state::swap_fields(v.header, v.record_id, v.packet_addr, v.rpc_id, v.client_data, v.command, v.server_data, v.buffer, v.cbuffer); }
+
+// A packet is little-endian words in guest memory. The structures above hold them as the host does.
 static_assert(sizeof(Header) == 16 && sizeof(Call) == 56 && sizeof(Rend) == 48);
 
 void send(const void *packet, std::uint32_t size);
@@ -168,6 +173,7 @@ struct PendingBind {
     Rend reply;
     std::uint64_t deadline;
 };
+inline void state_swap(PendingBind &v) { ps2::state::swap_fields(v.reply, v.deadline); }
 
 // An IOP module's bind to an EE server the EE has not registered yet. The EE's libsifrpc answers such a bind with server 0 at
 // once, and the usual IOP client loops until it gets a server; a client that binds once would keep server 0 for good. Atlus's
@@ -189,6 +195,7 @@ constexpr std::uint32_t kIopBindRetryJob = 1;  // Job::a of a kJobSifReply job t
 struct CmdHandler {
     std::uint32_t handler, data;
 };
+inline void state_swap(CmdHandler &v) { ps2::state::swap_fields(v.handler, v.data); }
 
 // SMFLAG bits the IOP raises when it is up: SIFINIT (sifman), CMDINIT (sifcmd) and BOOTEND (the end of the boot, what SifIopSync
 // looks at); a booted console has all three. A reset takes them down for the time the IOP needs to boot (kIopBootUsec, IOP clock),
@@ -261,7 +268,7 @@ std::uint32_t acquire_iop_rpc_packet(std::uint32_t reply) {
         g_iop_rpc_packet_reply[slot] = reply;
         g_iop_rpc_next_packet = (slot + 1) % kIopRpcPacketCount;
         const std::uint32_t address = g_iop_rpc_packets + slot * kIopRpcPacketSize;
-        std::memset(iop::ram_ptr(address), 0, kIopRpcPacketSize);
+        std::memset(iop::ram_w(address, kIopRpcPacketSize), 0, kIopRpcPacketSize);
         return address;
     }
     std::fprintf(stderr, "[sif:iop-rpc] no free IOP request packet\n");
@@ -437,6 +444,7 @@ void restore_call_fields() {
     ee_write32(client + 32, f.end_param);
 }
 
+// `packet` is guest bytes already (send_guest_struct and send_guest_words make them).
 void send(const void *packet, std::uint32_t size) {
     const auto *bytes = static_cast<const std::uint8_t *>(packet);
     g_outgoing.emplace_back(bytes, bytes + size);
@@ -745,7 +753,7 @@ void command(std::uint32_t src, std::uint32_t size) {
             }
             break;
         }
-        std::memcpy(iop::ram_ptr(kCmdBuffer), packet, std::min<std::uint32_t>(size, 0x400u));
+        std::memcpy(iop::ram_w(kCmdBuffer, std::min<std::uint32_t>(size, 0x400u)), packet, std::min<std::uint32_t>(size, 0x400u));
         iop::kernel::call_guest(it->second.handler, kCmdBuffer, it->second.data);
         break;
     }
@@ -862,7 +870,7 @@ void start_request(iop::Cpu &c, iop::kernel::Thread &t, const Request &request, 
     const Server &s = *found;
     if (s.buf && !request.data.empty()) {
         iop::watch_copy("RPC data", s.buf, 0, static_cast<std::uint32_t>(request.data.size()), 0);
-        std::memcpy(iop::ram_ptr(s.buf), request.data.data(), request.data.size());
+        std::memcpy(iop::ram_w(s.buf, static_cast<std::uint32_t>(request.data.size())), request.data.data(), request.data.size());
     }
     t.rpc_server = server;
     g_held_calls[server] = request.call;
@@ -1191,7 +1199,8 @@ void install_iop_side() {
     def("sifcmd", 23, "sceSifGetOtherData", [](iop::Cpu &c) {
         const std::uint32_t src = arg(c, 1), dst = arg(c, 2), size = arg(c, 3);
         iop::watch_copy("sceSifGetOtherData", dst, src, size, c.r[31]);
-        std::memcpy(iop::ram_ptr(dst), g_ram + (src & (kRamSize - 1)), fit_copy("sceSifGetOtherData", src, dst, size));
+        const std::uint32_t fits = fit_copy("sceSifGetOtherData", src, dst, size);
+        std::memcpy(iop::ram_w(dst, fits), g_ram + (src & (kRamSize - 1)), fits);
         c.r[2] = 0;
     });
     def("sifcmd", 24, "sceSifRemoveRpc", [](iop::Cpu &c) {
@@ -1656,8 +1665,10 @@ void install_servers() {
             if (result >= 0) {
                 const int fd = result;
                 std::vector<std::uint8_t> buffer(64u << 10);
-                for (int got; (got = iop::io::read(fd, buffer.data(), static_cast<std::uint32_t>(buffer.size()))) > 0; address += static_cast<std::uint32_t>(got))
-                    for (int i = 0; i < got; ++i) *iop::ram_ptr(address + static_cast<std::uint32_t>(i)) = buffer[static_cast<std::size_t>(i)];
+                for (int got; (got = iop::io::read(fd, buffer.data(), static_cast<std::uint32_t>(buffer.size()))) > 0; address += static_cast<std::uint32_t>(got)) {
+                    iop::ram_written(iop::phys(address) & (iop::kRamSize - 1), static_cast<std::uint32_t>(got));
+                    for (int i = 0; i < got; ++i) *iop::ram_w(address + static_cast<std::uint32_t>(i), 0) = buffer[static_cast<std::size_t>(i)];
+                }
                 iop::io::close(fd);
                 result = 0;
             }
@@ -1760,7 +1771,7 @@ std::uint32_t set_dma(std::uint32_t transfers, std::uint32_t count) {
             }
             // A source in the scratchpad ends with its 16 KiB, not with main RAM
             if (src_in_spr) moved = std::min<std::uint32_t>(moved, kScratchpadSize - (src_address & (kScratchpadSize - 1)));
-            std::memcpy(iop::ram_ptr(dst), ee_ptr(src_address), moved);
+            std::memcpy(iop::ram_w(dst, moved), ee_ptr(src_address), moved);
             release_iop_rpc_packet(dst);
         }
     }

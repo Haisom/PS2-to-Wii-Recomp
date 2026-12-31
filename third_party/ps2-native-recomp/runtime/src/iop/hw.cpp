@@ -5,13 +5,16 @@
 #include "sio2.hpp"
 #include "spu2.hpp"
 
+#include "ps2/disc.hpp"
 #include "ps2/state.hpp"
 #include "ps2/memory.hpp"
 
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <map>
 #include <set>
+#include <vector>
 
 #if defined(PS2WII_WII)
 extern "C" void ps2wii_trace_stage(const char *stage);
@@ -59,39 +62,63 @@ std::uint8_t read8(std::uint32_t a) {
 
 std::uint16_t read16(std::uint32_t a) {
     const std::uint32_t p = phys(a);
-    if (is_ram(p)) return ps2::load<std::uint16_t>(g_ram + (p & (kRamSize - 1)));
-    if (is_scratchpad(p)) return ps2::load<std::uint16_t>(g_scratchpad + (p & 0x3FEu));
+    if (is_ram(p)) { return load<std::uint16_t>(g_ram + (p & (kRamSize - 1))); }
+    if (is_scratchpad(p)) { return load<std::uint16_t>(g_scratchpad + (p & 0x3FEu)); }
     return static_cast<std::uint16_t>(hw::read(p, 2));
 }
 
 std::uint32_t read32(std::uint32_t a) {
     const std::uint32_t p = phys(a);
-    if (is_ram(p)) return ps2::load<std::uint32_t>(g_ram + (p & (kRamSize - 1)));
-    if (is_scratchpad(p)) return ps2::load<std::uint32_t>(g_scratchpad + (p & 0x3FCu));
+    if (is_ram(p)) { return load<std::uint32_t>(g_ram + (p & (kRamSize - 1))); }
+    if (is_scratchpad(p)) { return load<std::uint32_t>(g_scratchpad + (p & 0x3FCu)); }
     return hw::read(p, 4);
 }
 
 void write8(std::uint32_t a, std::uint8_t v) {
     const std::uint32_t p = phys(a);
     if (g_watch_hi) watch_store(p, 1, v);
-    if (is_ram(p)) { g_ram[p & (kRamSize - 1)] = v; return; }
+    if (is_ram(p)) { ram_written(p & (kRamSize - 1), 1); g_ram[p & (kRamSize - 1)] = v; return; }
     if (is_scratchpad(p)) { g_scratchpad[p & 0x3FFu] = v; return; }
     hw::write(p, v, 1);
+}
+
+void write_bytes(std::uint32_t a, const std::uint8_t *data, std::size_t bytes) {
+    const std::uint32_t p = phys(a);
+    if (!g_watch_hi && is_ram(p) && std::uint64_t{p & (kRamSize - 1)} + bytes <= kRamSize) {
+        ram_written(p & (kRamSize - 1), static_cast<std::uint32_t>(bytes));
+        std::memcpy(g_ram + (p & (kRamSize - 1)), data, bytes);
+        return;
+    }
+    for (std::size_t i = 0; i < bytes; ++i) write8(a + static_cast<std::uint32_t>(i), data[i]);
+}
+
+bool read_disc_to(std::uint32_t a, std::uint32_t sector, std::uint32_t sectors) {
+    const std::size_t bytes = static_cast<std::size_t>(sectors) * disc::kSector;
+    const std::uint32_t p = phys(a);
+    if (!g_watch_hi && is_ram(p) && std::uint64_t{p & (kRamSize - 1)} + bytes <= kRamSize) {
+        // (a read is the IOP's memory's writer here: no buffer of its size, which a heap with little room had none for)
+        ram_written(p & (kRamSize - 1), static_cast<std::uint32_t>(bytes));
+        return disc::read(sector, sectors, g_ram + (p & (kRamSize - 1)));
+    }
+    std::vector<std::uint8_t> data(bytes);
+    const bool ok = disc::read(sector, sectors, data.data());
+    write_bytes(a, data.data(), data.size());
+    return ok;
 }
 
 void write16(std::uint32_t a, std::uint16_t v) {
     const std::uint32_t p = phys(a);
     if (g_watch_hi) watch_store(p, 2, v);
-    if (is_ram(p)) { ps2::store(g_ram + (p & (kRamSize - 1)), v); return; }
-    if (is_scratchpad(p)) { ps2::store(g_scratchpad + (p & 0x3FEu), v); return; }
+    if (is_ram(p)) { ram_written(p & (kRamSize - 1), 2); store<std::uint16_t>(g_ram + (p & (kRamSize - 1)), v); return; }
+    if (is_scratchpad(p)) { store<std::uint16_t>(g_scratchpad + (p & 0x3FEu), v); return; }
     hw::write(p, v, 2);
 }
 
 void write32(std::uint32_t a, std::uint32_t v) {
     const std::uint32_t p = phys(a);
     if (g_watch_hi) watch_store(p, 4, v);
-    if (is_ram(p)) { ps2::store(g_ram + (p & (kRamSize - 1)), v); return; }
-    if (is_scratchpad(p)) { ps2::store(g_scratchpad + (p & 0x3FCu), v); return; }
+    if (is_ram(p)) { ram_written(p & (kRamSize - 1), 4); store<std::uint32_t>(g_ram + (p & (kRamSize - 1)), v); return; }
+    if (is_scratchpad(p)) { store<std::uint32_t>(g_scratchpad + (p & 0x3FCu), v); return; }
     hw::write(p, v, 4);
 }
 
@@ -110,6 +137,7 @@ std::set<std::uint32_t> g_reported;
 struct Dma {
     std::uint32_t madr, bcr, chcr, tadr;
 };
+inline void state_swap(Dma &v) { ps2::state::swap_fields(v.madr, v.bcr, v.chcr, v.tadr); }
 Dma g_dma[14];
 std::uint32_t g_ohci[0x18];
 

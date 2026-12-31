@@ -55,6 +55,22 @@ void vu0_restart(std::uint32_t entry);
 
 using ProgramFn = void (*)(Vu0Regs &r, std::uint8_t *mem);
 
+// PS2_VU_DOUBLE: VU1's float registers (and its accumulator, as register 32) between two fast programs, kept as the
+// doubles the programs compute in. A fast program stores every register it wrote when it ends: as floats that is a
+// conversion a translator of this code does the long way for each (Dolphin: a call, a hundred lanes a program, a
+// thousand programs a frame); as doubles it is a store. While g_wide1_on is set the doubles are what VU1's registers
+// hold and the floats in Vu0Regs are stale: anything else that reads or writes them (the interpreter, a program that
+// is not a fast one, a save state) calls floats1() first. The programs written by hand know both (wii/games/<title>).
+#if defined(PS2_VU_DOUBLE)
+extern double g_wide1[33][4];
+extern bool g_wide1_on;
+void widen1(Vu0Regs &r);   // the floats into the doubles, which count from then on
+void narrow1(Vu0Regs &r);  // the doubles back into the floats, as they are (see vu_fast.hpp, narrow)
+void floats1();            // VU1's registers are the floats again, if they were not
+#else
+inline void floats1() {}
+#endif
+
 struct Program {
     std::uint64_t key;
     ProgramFn function;
@@ -62,6 +78,44 @@ struct Program {
 };
 
 void register_programs(const Program *programs, std::uint32_t count);
+
+// A program written by hand for one way through a game's program at `entry` (VU1), found by the code it stands for:
+// the bytes of up to four ranges of VU1's code memory ({first address, bytes}; a length of 0 ends them), hashed by
+// body_hash. Many program images of a game can share the code that runs and differ in what does not, so a body is not
+// tied to one image. The function is called in place of the compiled program whose code matches; for what it does
+// not cover (another path through the program) it calls native_fallback(), the compiled program, itself.
+struct NativeBody {
+    std::uint32_t entry;
+    std::uint32_t hash;
+    std::uint32_t ranges[4][2];
+    ProgramFn function;
+};
+void register_native_bodies(const NativeBody *bodies, std::uint32_t count);
+std::uint32_t body_hash(const std::uint8_t *code, const std::uint32_t (*ranges)[2]);
+// Inside a NativeBody's function, before anything else it calls: the compiled program it stands for.
+ProgramFn native_fallback();
+// For a NativeBody that stands for code which calls the game's other programs (a kernel that jumps to a routine and
+// goes on where the routine jumps back): has_program says whether VU1's code at pc has a compiled (or native) program
+// now; call_program runs it, and is true when the program left by a jump to `back`, which is then not pending any
+// more (the caller goes on itself). False: it ended, or jumped elsewhere: the caller returns, and whatever is pending
+// is run as after any program.
+bool has_program(std::uint32_t pc);
+bool call_program(std::uint32_t pc, std::uint32_t back);
+// For code that stands for what VU1 would do without being called as one of its programs (a game's own way through
+// VIF1's commands, vif.hpp): the function VU1's code at pc is run by now (a NativeBody's, a compiled program's, or
+// nullptr), and VU1's registers.
+ProgramFn program_at(std::uint32_t pc);
+// The key VU1's program at pc has now (program_key: the code reachable from pc), 0 when there is none; for code that
+// knows programs by what they are rather than by the function that runs them.
+std::uint64_t key_at(std::uint32_t pc);
+Vu0Regs &regs1();
+// Two numbers that such code can keep what it worked out by: one goes up whenever VU1's code changes, the other
+// whenever a program of VU1 is started (which may have written any register or any of its memory).
+std::uint32_t code_generation1();
+// (something that is not a program started here has written VU1's registers as one would: it counts as a run for
+// whoever keeps what it made of them, runs1())
+void ran1();
+std::uint32_t runs1();
 
 // The functions of the runner that generated code calls. A library made while the game runs (runtime/src/vu_live.cpp) is not
 // linked to the runner: it gets these five in a table when it is loaded, and the stop switch (g_stop).
@@ -116,10 +170,10 @@ inline bool is_branch(std::uint32_t lo) {
 // Both upper slots and the lower delay slot must be NOPs, including the control bits.
 inline unsigned vu0_poll_mask(const std::uint8_t *code, std::uint32_t pc) {
     std::uint32_t lo, hi, delay_lo, delay_hi;
-    std::memcpy(&lo, code + pc, 4);
-    std::memcpy(&hi, code + pc + 4u, 4);
-    std::memcpy(&delay_lo, code + ((pc + 8u) & 4095u), 4);
-    std::memcpy(&delay_hi, code + ((pc + 12u) & 4095u), 4);
+    lo = load<std::uint32_t>(code + pc);
+    hi = load<std::uint32_t>(code + pc + 4u);
+    delay_lo = load<std::uint32_t>(code + ((pc + 8u) & 4095u));
+    delay_hi = load<std::uint32_t>(code + ((pc + 12u) & 4095u));
     const unsigned op = lo >> 25, is = (lo >> 11) & 15u, it = (lo >> 16) & 15u;
     if ((op != 0x28 && op != 0x29) || is == it || (lo & 0x7ffu) != 0x7ffu ||
         hi != 0x2ffu || delay_hi != 0x2ffu || delay_lo != 0x8000033cu) return 0;
@@ -129,10 +183,10 @@ inline unsigned vu0_poll_mask(const std::uint8_t *code, std::uint32_t pc) {
 // A branch whose delay slot holds another branch: the compiled and the Wasm code leave it to the interpreter (upstream c243416).
 inline bool branch_in_delay_slot(const std::uint8_t *code, std::uint32_t mask, std::uint32_t pc) {
     std::uint32_t lo, hi, next_lo, next_hi;
-    std::memcpy(&lo, code + (pc & mask), 4);
-    std::memcpy(&hi, code + ((pc + 4u) & mask), 4);
-    std::memcpy(&next_lo, code + ((pc + 8u) & mask), 4);
-    std::memcpy(&next_hi, code + ((pc + 12u) & mask), 4);
+    lo = load<std::uint32_t>(code + (pc & mask));
+    hi = load<std::uint32_t>(code + ((pc + 4u) & mask));
+    next_lo = load<std::uint32_t>(code + ((pc + 8u) & mask));
+    next_hi = load<std::uint32_t>(code + ((pc + 12u) & mask));
     return !(hi & 0x80000000u) && is_branch(lo) && !(next_hi & 0x80000000u) && is_branch(next_lo);
 }
 inline bool is_jump_register(std::uint32_t lo) { return lower_major(lo) == 0x24 || lower_major(lo) == 0x25; }
@@ -157,8 +211,8 @@ inline std::vector<std::uint32_t> reachable(const std::uint8_t *code, std::uint3
             if (stop_after == 0) break;
             if (stop_after > 0) --stop_after;
             std::uint32_t lo, hi;
-            std::memcpy(&lo, code + pc, 4);
-            std::memcpy(&hi, code + pc + 4, 4);
+            lo = load<std::uint32_t>(code + pc);
+            hi = load<std::uint32_t>(code + pc + 4);
             if (hi & 0x40000000u) stop_after = 0;
             if (!(hi & 0x80000000u) && is_branch(lo)) {
                 if (!is_jump_register(lo)) work.push_back(branch_target(lo, pc, mask));
@@ -392,8 +446,8 @@ inline StallPlan stall_plan(const std::uint8_t *code, std::uint32_t mask, const 
     std::vector<std::uint8_t> in(slots, 0), direct(slots, 0);
     for (std::uint32_t pc : pcs) {
         const std::size_t at = pc >> 3;
-        std::memcpy(&lower[at], code + pc, 4);
-        std::memcpy(&upper[at], code + pc + 4, 4);
+        lower[at] = load<std::uint32_t>(code + pc);
+        upper[at] = load<std::uint32_t>(code + pc + 4);
         use[at] = vf_use(lower[at], upper[at]);
         in[at] = 1;
     }
@@ -569,8 +623,8 @@ enum QRead : std::uint8_t { kQDynamic, kQNew, kQOld };
 // without a divide has none in flight (each run starts with no quotient pending) and counts for neither side.
 inline QRead q_read_kind(const std::uint8_t *code, std::uint32_t mask, const std::vector<std::uint32_t> &pcs, std::uint32_t entry, std::uint32_t pc) {
     const auto load = [&](std::uint32_t a, std::uint32_t &lo, std::uint32_t &hi) {
-        std::memcpy(&lo, code + (a & mask), 4);
-        std::memcpy(&hi, code + (a & mask) + 4, 4);
+        lo = ps2::load<std::uint32_t>(code + (a & mask));
+        hi = ps2::load<std::uint32_t>(code + (a & mask) + 4);
     };
     pc &= mask;
     entry &= mask;
@@ -706,8 +760,8 @@ inline std::uint64_t program_key_moved(const std::uint8_t *code, const std::vect
     for (std::size_t k = 0; k < pcs.size(); ++k) {
         const std::uint32_t pc = pcs[(first + k) % pcs.size()];
         std::uint32_t lo, hi;
-        std::memcpy(&lo, code + pc, 4);
-        std::memcpy(&hi, code + pc + 4, 4);
+        lo = load<std::uint32_t>(code + pc);
+        hi = load<std::uint32_t>(code + pc + 4);
         mix((pc - entry) & mask);
         mix(lo);
         mix(hi);
@@ -725,8 +779,8 @@ inline std::uint64_t program_key(const std::uint8_t *code, const std::vector<std
     };
     for (std::uint32_t pc : pcs) {
         std::uint32_t lo, hi;
-        std::memcpy(&lo, code + pc, 4);
-        std::memcpy(&hi, code + pc + 4, 4);
+        lo = load<std::uint32_t>(code + pc);
+        hi = load<std::uint32_t>(code + pc + 4);
         mix(pc);
         mix(lo);
         mix(hi);

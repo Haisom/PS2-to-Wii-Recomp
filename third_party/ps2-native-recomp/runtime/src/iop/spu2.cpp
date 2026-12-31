@@ -63,6 +63,8 @@ struct Envelope {
     }
 };
 
+inline void state_swap(Envelope &v) { ps2::state::swap_fields(v.counter, v.level); }
+
 struct Voice {
     std::uint16_t voll = 0, volr = 0, pitch = 0, adsr1 = 0, adsr2 = 0;
     Envelope vol[2];
@@ -74,6 +76,7 @@ struct Voice {
     std::int32_t s1 = 0, s2 = 0;
     std::uint32_t position = 0;
 };
+inline void state_swap(Voice &v) { ps2::state::swap_fields(v.voll, v.volr, v.pitch, v.adsr1, v.adsr2, v.vol, v.ssa, v.lsax, v.next, v.block, v.phase, v.env, v.buffer, v.s1, v.s2, v.position); }
 
 struct Transfer {
     std::uint32_t madr = 0, bytes = 0;
@@ -1150,9 +1153,8 @@ void dma(int core, std::uint32_t madr, std::uint32_t words, bool to_spu, int cha
     if (to_spu) check_irq(k.tsa, halfwords);
     for (std::uint32_t i = 0; i < halfwords; ++i) {
         std::uint16_t *spu = &g_ram[(k.tsa + i) & kRamMask];
-        std::uint8_t *iop = ram_ptr(madr + i * 2);
-        if (to_spu) std::memcpy(spu, iop, 2);
-        else std::memcpy(iop, spu, 2);
+        if (to_spu) *spu = load<std::uint16_t>(ram_ptr(madr + i * 2));
+        else store<std::uint16_t>(ram_w(madr + i * 2, 2), *spu);
     }
     k.tsa = (k.tsa + halfwords) & kRamMask;
     if (to_spu) {

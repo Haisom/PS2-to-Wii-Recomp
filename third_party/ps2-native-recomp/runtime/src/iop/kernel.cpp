@@ -1,3 +1,4 @@
+#include "ps2/spans.hpp"
 #include "kernel.hpp"
 
 #include "hw.hpp"
@@ -90,6 +91,7 @@ bool g_trace_modules = false;
 bool g_switch = false;
 int g_nesting = 0;
 bool g_nested_done = false;
+bool g_wait_slice = false;
 
 namespace {
 
@@ -118,6 +120,7 @@ struct Interrupt {
     std::uint32_t arg{};
     std::uint32_t mode{};
 };
+inline void state_swap(Interrupt &v) { ps2::state::swap_fields(v.handler, v.arg, v.mode); }
 
 std::vector<HleEntry> g_hle;
 std::map<std::pair<std::string, std::uint32_t>, std::uint32_t> g_hle_ids;
@@ -253,12 +256,12 @@ struct Elf {
     bool has(std::uint64_t o, std::uint64_t n) const { return o <= data.size() && n <= data.size() - o; }
     std::uint32_t u32(std::uint64_t o) const {
         std::uint32_t v = 0;
-        if (has(o, 4)) v = ps2::load<std::uint32_t>(data.data() + o); else bad = true;
+        if (has(o, 4)) v = load<std::uint32_t>(data.data() + o); else bad = true;
         return v;
     }
     std::uint16_t u16(std::uint64_t o) const {
         std::uint16_t v = 0;
-        if (has(o, 2)) v = ps2::load<std::uint16_t>(data.data() + o); else bad = true;
+        if (has(o, 2)) v = load<std::uint16_t>(data.data() + o); else bad = true;
         return v;
     }
 };
@@ -276,10 +279,10 @@ void relocate(const Elf &elf, std::uint32_t base, std::uint32_t size, bool v2) {
     auto word = [&](std::int64_t offset) -> std::uint8_t * {
         static std::uint32_t dummy;
         if (offset < 0 || offset + 4 > size) return reinterpret_cast<std::uint8_t *>(&dummy);
-        return ram_ptr(base + static_cast<std::uint32_t>(offset));
+        return ram_w(base + static_cast<std::uint32_t>(offset), 4);
     };
-    auto get = [&](std::int64_t o) { return ps2::load<std::uint32_t>(word(o)); };
-    auto put = [&](std::int64_t o, std::uint32_t v) { ps2::store(word(o), v); };
+    auto get = [&](std::int64_t o) { return load<std::uint32_t>(word(o)); };
+    auto put = [&](std::int64_t o, std::uint32_t v) { store<std::uint32_t>(word(o), v); };
     for (std::uint32_t i = 0; i < shnum; ++i) {
         const std::size_t sh = shoff + i * shentsize;
         if (elf.u32(sh + 4) != 9) continue;
@@ -576,7 +579,7 @@ std::uint32_t kernel_alloc(std::uint32_t size) {
     const std::uint32_t at = g_kernel_top;
     g_kernel_top += (size + 15u) & ~15u;
     if (g_kernel_top > kInterruptStack - 0x4000u) std::fprintf(stderr, "[iop] kernel area exhausted\n");
-    std::memset(ram_ptr(at), 0, size);
+    std::memset(ram_w(at, size), 0, size);
     return at;
 }
 
@@ -784,6 +787,7 @@ void run(std::uint64_t ee_cycles) {
             }
             g_events.pop();
             const cost::Timer job_time(cost::kIopJobs);
+            const spans::Span span(spans::kIopJobs);
             if (due.job.kind) g_jobs[due.job.kind](due.job);
             else due.action();
         }
@@ -805,6 +809,7 @@ void run(std::uint64_t ee_cycles) {
         const std::int64_t given = budget;
         {
             const cost::Timer exec_time(cost::kIopExec);
+            const spans::Span span(spans::kIopExec);
             execute(g_cpu, budget);
         }
         if (cost::on()) cost::g_exec_cycles += static_cast<std::uint64_t>(given - std::max<std::int64_t>(0, budget));
@@ -957,8 +962,8 @@ std::int32_t link_module(const std::vector<std::uint8_t> &data, const std::strin
         base = alloc(total + 0x40u);
         if (!base) return -1;
     }
-    std::memset(ram_ptr(base), 0, total);
-    std::memcpy(ram_ptr(base), data.data() + load_off, load_size);
+    std::memset(ram_w(base, total), 0, total);
+    std::memcpy(ram_w(base, load_size), data.data() + load_off, load_size);
     relocate(elf, base, total, type == 0xFF81u);
     if (elf.bad) {
         kernel::free(base);
@@ -997,7 +1002,7 @@ bool start_module(int id, const std::string &args, std::function<void(int, int)>
     std::uint32_t text = argv_at + 4u * static_cast<std::uint32_t>(argv.size() + 1);
     for (std::size_t i = 0; i < argv.size(); ++i) {
         set_ram32(argv_at + 4u * static_cast<std::uint32_t>(i), text);
-        std::memcpy(ram_ptr(text), argv[i].c_str(), argv[i].size() + 1);
+        std::memcpy(ram_w(text, static_cast<std::uint32_t>(argv[i].size() + 1)), argv[i].c_str(), argv[i].size() + 1);
         text += static_cast<std::uint32_t>(argv[i].size() + 1);
     }
     set_ram32(argv_at + 4u * static_cast<std::uint32_t>(argv.size()), 0);
@@ -1132,6 +1137,7 @@ void state(ps2::state::Stream &s) {
     s.tag("iop");
     s.pod(g_cpu);
     s.bytes(g_ram, kRamSize);
+    if (s.loading()) ram_written(0, kRamSize);
     kernel::state(s);
     kernel::libs_state(s);
     kernel::cdvd_state(s);

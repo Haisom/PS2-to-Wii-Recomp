@@ -37,9 +37,60 @@ inline T sat_sub(T a, T b) {
         d = r; \
     }
 
+// The byte and halfword operations a movie's pixels go through, a word (two halfwords, four bytes) at a time and in
+// place in every unit (a unit built for size called them, byte by byte: 40 % of the console's time in Tekken 5's
+// opening movie on the Wii). Lane k of a word is bits 16k (or 8k) up, as the console numbers them.
+[[gnu::always_inline]] inline void paddh(Reg128 &d, const Reg128 &s, const Reg128 &t) {
+    std::uint32_t r[4];
+    for (int k = 0; k < 4; ++k) r[k] = ((s.w[k] & 0x7FFF7FFFu) + (t.w[k] & 0x7FFF7FFFu)) ^ ((s.w[k] ^ t.w[k]) & 0x80008000u);
+    for (int k = 0; k < 4; ++k) d.w[k] = r[k];
+}
+// (each halfword of the two as a signed number: the smaller or the larger, put back in its place)
+template <bool Max>
+[[gnu::always_inline]] inline void pminmaxh(Reg128 &d, const Reg128 &s, const Reg128 &t) {
+    std::uint32_t r[4];
+    for (int k = 0; k < 4; ++k) {
+        const std::int32_t a0 = static_cast<std::int16_t>(s.w[k]), b0 = static_cast<std::int16_t>(t.w[k]);
+        const std::int32_t a1 = static_cast<std::int32_t>(s.w[k]) >> 16, b1 = static_cast<std::int32_t>(t.w[k]) >> 16;
+        const std::int32_t m0 = Max ? (a0 > b0 ? a0 : b0) : (a0 < b0 ? a0 : b0), m1 = Max ? (a1 > b1 ? a1 : b1) : (a1 < b1 ? a1 : b1);
+        r[k] = (static_cast<std::uint32_t>(m0) & 0xFFFFu) | (static_cast<std::uint32_t>(m1) << 16);
+    }
+    for (int k = 0; k < 4; ++k) d.w[k] = r[k];
+}
+[[gnu::always_inline]] inline void pmaxh(Reg128 &d, const Reg128 &s, const Reg128 &t) { pminmaxh<true>(d, s, t); }
+[[gnu::always_inline]] inline void pminh(Reg128 &d, const Reg128 &s, const Reg128 &t) { pminmaxh<false>(d, s, t); }
+// (the two bytes of a halfword apart, a zero byte above each)
+[[gnu::always_inline]] inline std::uint32_t spread_bytes(std::uint32_t x) { return (x & 0xFFu) | ((x & 0xFF00u) << 8); }
+// bytes of t and s by turns, from halfword `from` of each on (0: pextlb, 4: pextub)
+template <int From>
+[[gnu::always_inline]] inline void pextb(Reg128 &d, const Reg128 &s, const Reg128 &t) {
+    std::uint32_t r[4];
+    for (int k = 0; k < 4; ++k) {
+        const int h = From + k, shift = 16 * (h & 1);
+        const std::uint32_t th = (t.w[h >> 1] >> shift) & 0xFFFFu, sh = (s.w[h >> 1] >> shift) & 0xFFFFu;
+        r[k] = spread_bytes(th) | (spread_bytes(sh) << 8);
+    }
+    for (int k = 0; k < 4; ++k) d.w[k] = r[k];
+}
+[[gnu::always_inline]] inline void pextlb(Reg128 &d, const Reg128 &s, const Reg128 &t) { pextb<0>(d, s, t); }
+[[gnu::always_inline]] inline void pextub(Reg128 &d, const Reg128 &s, const Reg128 &t) { pextb<4>(d, s, t); }
+// the low byte of every halfword: t's eight, then s's
+[[gnu::always_inline]] inline std::uint32_t pack_low_bytes(std::uint32_t lo, std::uint32_t hi) {
+    return (lo & 0xFFu) | ((lo >> 8) & 0xFF00u) | ((hi & 0xFFu) << 16) | ((hi << 8) & 0xFF000000u);
+}
+[[gnu::always_inline]] inline void ppacb(Reg128 &d, const Reg128 &s, const Reg128 &t) {
+    const std::uint32_t r0 = pack_low_bytes(t.w[0], t.w[1]), r1 = pack_low_bytes(t.w[2], t.w[3]);
+    const std::uint32_t r2 = pack_low_bytes(s.w[0], s.w[1]), r3 = pack_low_bytes(s.w[2], s.w[3]);
+    d.w[0] = r0, d.w[1] = r1, d.w[2] = r2, d.w[3] = r3;
+}
+[[gnu::always_inline]] inline void psrlh(Reg128 &d, const Reg128 &t, unsigned sa) {
+    const unsigned n = sa & 15u;
+    const std::uint32_t keep = (0xFFFFu >> n) * 0x00010001u;
+    for (int k = 0; k < 4; ++k) d.w[k] = (t.w[k] >> n) & keep;
+}
+
 PS2_LANES(paddw, w, 4, s.w[i] + t.w[i])
 PS2_LANES(psubw, w, 4, s.w[i] - t.w[i])
-PS2_LANES(paddh, h, 8, static_cast<std::uint16_t>(s.h[i] + t.h[i]))
 PS2_LANES(psubh, h, 8, static_cast<std::uint16_t>(s.h[i] - t.h[i]))
 PS2_LANES(paddb, b, 16, static_cast<std::uint8_t>(s.b[i] + t.b[i]))
 PS2_LANES(psubb, b, 16, static_cast<std::uint8_t>(s.b[i] - t.b[i]))
@@ -63,8 +114,6 @@ PS2_LANES(pceqh, h, 8, static_cast<std::uint16_t>(s.h[i] == t.h[i] ? 0xFFFFu : 0
 PS2_LANES(pceqb, b, 16, static_cast<std::uint8_t>(s.b[i] == t.b[i] ? 0xFFu : 0u))
 PS2_LANES(pmaxw, sw, 4, s.sw[i] > t.sw[i] ? s.sw[i] : t.sw[i])
 PS2_LANES(pminw, sw, 4, s.sw[i] < t.sw[i] ? s.sw[i] : t.sw[i])
-PS2_LANES(pmaxh, sh, 8, s.sh[i] > t.sh[i] ? s.sh[i] : t.sh[i])
-PS2_LANES(pminh, sh, 8, s.sh[i] < t.sh[i] ? s.sh[i] : t.sh[i])
 PS2_LANES(padsbh, h, 8, static_cast<std::uint16_t>(i < 4 ? s.h[i] - t.h[i] : s.h[i] + t.h[i]))
 PS2_LANES(pand, d, 2, s.d[i] & t.d[i])
 PS2_LANES(por, d, 2, s.d[i] | t.d[i])
@@ -74,11 +123,8 @@ PS2_LANES(pextlw, w, 4, (i & 1) ? s.w[i >> 1] : t.w[i >> 1])
 PS2_LANES(pextuw, w, 4, (i & 1) ? s.w[2 + (i >> 1)] : t.w[2 + (i >> 1)])
 PS2_LANES(pextlh, h, 8, (i & 1) ? s.h[i >> 1] : t.h[i >> 1])
 PS2_LANES(pextuh, h, 8, (i & 1) ? s.h[4 + (i >> 1)] : t.h[4 + (i >> 1)])
-PS2_LANES(pextlb, b, 16, (i & 1) ? s.b[i >> 1] : t.b[i >> 1])
-PS2_LANES(pextub, b, 16, (i & 1) ? s.b[8 + (i >> 1)] : t.b[8 + (i >> 1)])
 PS2_LANES(ppacw, w, 4, i < 2 ? t.w[i * 2] : s.w[(i - 2) * 2])
 PS2_LANES(ppach, h, 8, i < 4 ? t.h[i * 2] : s.h[(i - 4) * 2])
-PS2_LANES(ppacb, b, 16, i < 8 ? t.b[i * 2] : s.b[(i - 8) * 2])
 PS2_LANES(pinth, h, 8, (i & 1) ? s.h[4 + (i >> 1)] : t.h[i >> 1])
 PS2_LANES(pinteh, h, 8, (i & 1) ? s.h[i & ~1] : t.h[i & ~1])
 PS2_LANES(pcpyld, d, 2, i ? s.d[0] : t.d[0])
@@ -110,7 +156,6 @@ PS2_UNARY(ppac5, w, 4, ((t.w[i] >> 3) & 0x1Fu) | (((t.w[i] >> 11) & 0x1Fu) << 5)
 #undef PS2_UNARY
 
 inline void psllh(Reg128 &d, const Reg128 &t, unsigned sa) { for (int i = 0; i < 8; ++i) d.h[i] = static_cast<std::uint16_t>(t.h[i] << (sa & 15)); }
-inline void psrlh(Reg128 &d, const Reg128 &t, unsigned sa) { for (int i = 0; i < 8; ++i) d.h[i] = static_cast<std::uint16_t>(t.h[i] >> (sa & 15)); }
 inline void psrah(Reg128 &d, const Reg128 &t, unsigned sa) { for (int i = 0; i < 8; ++i) d.sh[i] = static_cast<std::int16_t>(t.sh[i] >> (sa & 15)); }
 inline void psllw(Reg128 &d, const Reg128 &t, unsigned sa) { for (int i = 0; i < 4; ++i) d.w[i] = t.w[i] << (sa & 31); }
 inline void psrlw(Reg128 &d, const Reg128 &t, unsigned sa) { for (int i = 0; i < 4; ++i) d.w[i] = t.w[i] >> (sa & 31); }

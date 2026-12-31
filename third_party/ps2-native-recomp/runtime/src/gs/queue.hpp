@@ -110,6 +110,15 @@ Ring &outbox();
 
 bool active();
 bool vu_active();
+// Whether this is the vector unit's own thread, and whether that thread runs at all. (PS2_NO_VU_THREAD: a build that
+// never starts it, the Wii: both are known, and the role, thread-local, is a library call there for every look.)
+#ifdef PS2_NO_VU_THREAD
+constexpr bool on_vu() { return false; }
+constexpr bool vu_runs() { return false; }
+#else
+inline bool on_vu() { return role() == Role::Vu; }
+inline bool vu_runs() { return vu_active(); }
+#endif
 void post(Type type, std::uint32_t arg0, std::uint32_t arg1, const void *data, std::uint32_t bytes);
 
 // What a thread waits for, for PS2_WAIT_STATS=1. Other is the wait for the vector-unit thread's fence (system.cpp).

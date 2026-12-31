@@ -744,7 +744,7 @@ def verify_ee_units(generated: Path, kib: int) -> dict[str, int]:
         raise DiscError("Generated EE translation table and unit sources do not match")
 
     # A unit split introduces new entries wherever control crosses a boundary.
-    # Check the generator's dense ID table against its actual dispatch cases,
+    # Check the generator's entry table against its actual dispatch cases,
     # including destinations in units that appear later in table.cpp.
     valid = {}
     calls = []
@@ -756,21 +756,29 @@ def verify_ee_units(generated: Path, kib: int) -> dict[str, int]:
             raise DiscError(f"Overlapping or misaligned EE unit {name}")
         origins.add(origin)
         source = (generated / (name + ".cpp")).read_text(encoding="utf-8")
-        dense = re.search(r"const std::uint16_t " + re.escape(array) + r"\[(\d+)\] = \{([^}]+)\};", source)
-        if not dense or int(dense[1]) != kib * 256:
+        # A bit for each instruction, the first in a word's top bit, then the number of entries before each word
+        # (generated.hpp, UnitInfo::entries). An entry's ID is its place among the unit's entries, from 1.
+        words = kib * 8
+        dense = re.search(r"const std::uint32_t " + re.escape(array) + r"\[(\d+)\] = \{([^}]+)\};", source)
+        if not dense or int(dense[1]) != 2 * words:
             raise DiscError(f"Missing or invalid EE entry array for {name}")
-        values = dense[2].strip().rstrip(",").split(",")
-        if len(values) != kib * 256 or not all(v.strip().isdecimal() for v in values):
+        values = [v.strip() for v in dense[2].strip().rstrip(",").split(",")]
+        if len(values) != 2 * words or not all(re.fullmatch(r"(?:0x[0-9a-fA-F]+|\d+)u?", v) for v in values):
             raise DiscError(f"Malformed EE entry array for {name}")
-        cases = re.findall(r"case (\d+)u: goto L_([0-9a-fA-F]{8});", source)
+        values = [int(v.rstrip("u"), 0) for v in values]
+        cases = re.findall(r"case (\d+)u: goto [EL]_([0-9a-fA-F]{8});", source)
         targets = {int(i): int(pc, 16) for i, pc in cases}
         used = set()
-        for n, entry in enumerate(map(int, values)):
-            if not entry:
-                continue
-            if entry > 65535 or targets.get(entry) != base + n * 4:
-                raise DiscError(f"EE entry {entry} in {name} does not dispatch to its declared address")
-            used.add(entry)
+        for word in range(words):
+            if values[word] > 0xffffffff or values[words + word] != len(used):
+                raise DiscError(f"Wrong EE entry count in {name}")
+            for bit in range(32):
+                if not values[word] & (0x80000000 >> bit):
+                    continue
+                entry = len(used) + 1
+                if targets.get(entry) != base + (word * 32 + bit) * 4:
+                    raise DiscError(f"EE entry {entry} in {name} does not dispatch to its declared address")
+                used.add(entry)
         if len(used) != len(cases):
             raise DiscError(f"Unmatched EE dispatch cases in {name}")
         valid[name] = used
@@ -1340,7 +1348,7 @@ def plan_overlays_command(args: argparse.Namespace) -> int:
 
     metadata_arrays: list[str] = []
     metadata_names: set[str] = set()
-    entries_re = re.compile(r"\bconst\s+std::uint16_t\s+([A-Za-z_][A-Za-z0-9_]*)\s*\[\s*\d+\s*\]\s*=\s*\{")
+    entries_re = re.compile(r"\bconst\s+std::uint32_t\s+([A-Za-z_][A-Za-z0-9_]*)\s*\[\s*\d+\s*\]\s*=\s*\{")
     for module_name in sorted(name for name in by_group if name != "boot"):
         for unit in sorted(by_group[module_name], key=lambda item: int(item["id"])):
             source = unit_sources[("m_" + module_name, int(unit["id"]))]

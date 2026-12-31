@@ -44,6 +44,7 @@ struct Pad {
     bool locked = false;
     std::uint8_t poll_mask[3] = {0xFF, 0xFF, 0x03};
 };
+inline void state_swap(Pad &v) { ps2::state::swap_fields(v.buttons); }
 
 constexpr std::uint8_t kLibpadMotors[6] = {0x00, 0x01, 0xFF, 0xFF, 0xFF, 0xFF};
 
@@ -57,6 +58,7 @@ struct Dma {
     bool armed = false;
     std::uint32_t madr = 0, block_words = 0, blocks = 0;
 };
+inline void state_swap(Dma &v) { ps2::state::swap_fields(v.madr, v.block_words, v.blocks); }
 
 constexpr std::uint32_t kPageBytes = 528, kPages = 0x4000, kBlockPages = 16;
 constexpr std::size_t kCardBytes = static_cast<std::size_t>(kPageBytes) * kPages;

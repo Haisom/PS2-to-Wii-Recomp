@@ -1,4 +1,5 @@
 #include "vurecomp_gen.hpp"
+#include "vufast_gen.hpp"
 
 #include "ps2/os.hpp"
 
@@ -35,8 +36,16 @@ int main(int argc, char **argv) {
         argv = utf8_argv.data();
     }
 #endif
+    // --fast: the programs with the host's own floats (vufast_gen.cpp), for a host the exact arithmetic is too slow on
+    for (int k = 1; k < argc; ++k)
+        if (std::string(argv[k]) == "--fast") {
+            ps2::vurecomp::g_fast = true;
+            for (int j = k; j + 1 < argc; ++j) argv[j] = argv[j + 1];
+            --argc;
+            break;
+        }
     if (argc < 3 || (argc == 3 && std::string(argv[1]) == "-")) {
-        std::fprintf(stderr, "usage: vurecomp <recorded VU1 dir | -> <out dir> [--vu0-dir <recorded VU0 dir>] [--strict-aot]\n");
+        std::fprintf(stderr, "usage: vurecomp <recorded VU1 dir | -> <out dir> [--vu0-dir <recorded VU0 dir>] [--fast | --strict-aot]\n");
         return 1;
     }
     bool strict_aot = false, has_vu0_dir = false;

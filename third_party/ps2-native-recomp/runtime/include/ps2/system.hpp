@@ -43,6 +43,21 @@ struct Options {
     bool trace_threads = false;
     bool pal = true;
     bool widescreen = false;
+    // Of every draw_every vblanks one is drawn: what the game sends to VIF1 in the others (the models' display lists) is
+    // dropped, and the picture of the last drawn frame stays. The game itself runs every frame. 1: every frame is drawn.
+    // For a host that runs the game's own code in time but not its drawing; a game that keeps state in VIF1 or VU1 from
+    // one frame to the next (not Tekken 5: it sends everything again each frame) cannot be played this way.
+    // 0: as time allows. A frame is left undrawn when the one before it ended later than its sixtieth of a second
+    // (frame_late(), told by whoever shows the pictures), so the game keeps its speed and the picture is as new as
+    // the host can make it.
+    unsigned draw_every = 1;
+    // A program that asks for another executable (LoadExecPS2, ExecPS2) ends the run, and the runner starts the other one with
+    // its own translation (exec_request). False: the runtime loads it itself.
+    bool exec_in_runner = false;
+    // --iop-delay-floor <microseconds>: a thread of the IOP that asks to sleep for less sleeps this long. A sound
+    // driver that looks at its queue every 200 microseconds (Tekken 5's: eighty times a frame, most of what the IOP
+    // runs) looks every millisecond or two instead: what it starts, it starts that much later at most. 0: as asked.
+    std::uint32_t iop_delay_floor = 0;
     unsigned language = 0;  // --language: the console's language the game reads (1 English ... 7 Portuguese); 0 leaves PS2_LANGUAGE in charge
     bool rate_forced = false;
     std::uint64_t max_frames = 0;
@@ -111,6 +126,9 @@ bool frame_capture_requested(std::uint64_t frame);
 std::uint64_t rtc_seconds();  // the clock the game reads, in seconds since 1970 (UTC), see Options::rtc_epoch
 std::uint64_t hblank_cycles();
 void set_budget(Cpu &c, std::int64_t cycles);
+// The clock put back to `at` with `budget` left: after a nested run of the game's code whose cycles its caller counts
+// (ee_native.cpp call_guest), entered by set_budget so that the clock reads right inside it.
+void clock_back(Cpu &c, std::uint64_t at, std::int32_t budget);
 void schedule(int event, std::uint64_t at, std::function<void()> action);
 std::uint64_t scheduled_at(int event);
 bool preempt(Cpu &c);
@@ -136,7 +154,22 @@ bool load_state(const std::string &path);
 bool load_state(const std::uint8_t *data, std::size_t size);
 bool halted();
 const std::string &halt_reason();
+// The program asked the kernel to run another executable (LoadExecPS2: its path and arguments; ExecPS2: no path), and
+// the run stopped there: what a runner may do with it (start a translation of that program, or say it has none).
+struct ExecRequest {
+    bool asked = false;
+    std::string path;
+    std::vector<std::string> args;
+};
+const ExecRequest &exec_request();
+void set_exec_request(const ExecRequest &request);  // (the kernel's, as it stops the run)
 std::uint64_t frame_count();
+// This vblank's frame is one that is not drawn (Options::draw_every). (Worked out when the frame starts: the VIF and
+// the GIF ask for every command and packet.)
+extern bool g_frame_not_drawn;
+inline bool frame_not_drawn() { return g_frame_not_drawn; }
+// Options::draw_every 0: the frame that just ended came this late (in microseconds) against the clock's schedule.
+void frame_late(std::uint32_t late_us);
 
 bool display_frame(std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height);
 

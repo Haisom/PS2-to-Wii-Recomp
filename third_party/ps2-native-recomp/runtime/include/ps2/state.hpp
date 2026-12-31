@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -11,7 +12,79 @@
 #include <type_traits>
 #include <vector>
 
+#include "ps2/cpu.hpp"
+
 namespace ps2::state {
+
+// A state file is the bytes a little-endian host writes. A big-endian host (the Wii) reads and writes the same bytes: what
+// pod() and vec() move is turned around field by field. A structure says what its fields are with a state_swap() overload
+// next to it, `void state_swap(T &v) { ps2::state::swap_fields(v.a, v.b, ...); }`: every field, in any order. Without
+// one a big-endian build does not compile, so no structure is forgotten. The layouts are the same on both hosts as long as a
+// structure holds no pointer, size_t or long (x86-64 against 32-bit PowerPC).
+template <typename T>
+void swap_value(T &v);
+
+template <typename... Fields>
+void swap_fields(Fields &...fields) { (swap_value(fields), ...); }
+
+inline void state_swap(Reg128 &v) {
+    // lane order: the 16 bytes back to front
+    auto *b = reinterpret_cast<unsigned char *>(&v);
+    for (int i = 0; i < 8; ++i) {
+        const unsigned char t = b[i];
+        b[i] = b[15 - i];
+        b[15 - i] = t;
+    }
+}
+
+template <typename T, std::size_t N>
+void state_swap(std::array<T, N> &v);
+
+template <typename T>
+void swap_value(T &v) {
+    if constexpr (std::is_array_v<T>) {
+        for (auto &item : v) swap_value(item);
+    } else if constexpr (std::is_enum_v<T>) {
+        using U = std::underlying_type_t<T>;
+        v = static_cast<T>(bswap(static_cast<U>(v)));
+    } else if constexpr (std::is_integral_v<T>) {
+        v = bswap(v);
+    } else if constexpr (std::is_floating_point_v<T>) {
+        if constexpr (sizeof(T) == 4) {
+            std::uint32_t bits;
+            std::memcpy(&bits, &v, 4);
+            bits = bswap(bits);
+            std::memcpy(&v, &bits, 4);
+        } else {
+            std::uint64_t bits;
+            std::memcpy(&bits, &v, 8);
+            bits = bswap(bits);
+            std::memcpy(&v, &bits, 8);
+        }
+    } else {
+        state_swap(v);  // a structure: its own overload, found where the structure is declared
+    }
+}
+
+template <typename T, std::size_t N>
+void state_swap(std::array<T, N> &v) {
+    for (T &item : v) swap_value(item);
+}
+
+}
+
+namespace ps2 {
+#ifdef PS2_FAST_FP
+inline void state_swap(FpuReg &v) { v = bswap(static_cast<std::uint32_t>(v)); }  // (its bits, like the integer it stands for)
+#endif
+inline void state_swap(Vu0Regs &v) { state::swap_fields(v.vf, v.acc, v.vi, v.q, v.p, v.i, v.r, v.mac, v.status, v.clip, v.cmsar0, v.tpc); }
+inline void state_swap(Cpu &v) { state::swap_fields(v.r, v.hi, v.lo, v.sa, v.pc, v.budget, v.base, v.f, v.facc, v.fcr31, v.vu0, v.cop0, v.pcr, v.pcr_at); }
+}
+
+namespace ps2::state {
+
+template <typename T>
+inline constexpr bool kOneByte = sizeof(std::remove_all_extents_t<T>) == 1 && std::is_arithmetic_v<std::remove_all_extents_t<T>>;
 
 class Stream {
 public:
@@ -26,7 +99,19 @@ public:
     template <typename T>
     void pod(T &v) {
         static_assert(std::is_trivially_copyable_v<T>);
-        bytes(&v, sizeof v);
+        if constexpr (kBigEndianHost && !kOneByte<T>) {
+            if (saving()) {
+                T copy;
+                std::memcpy(&copy, &v, sizeof copy);
+                swap_value(copy);
+                bytes(&copy, sizeof copy);
+            } else {
+                bytes(&v, sizeof v);
+                swap_value(v);
+            }
+        } else {
+            bytes(&v, sizeof v);
+        }
     }
 
     void size(std::size_t &v) {
@@ -61,7 +146,11 @@ public:
         static_assert(std::is_trivially_copyable_v<T>);
         const std::uint32_t n = count(v.size());
         if (loading()) v.resize(n);
-        bytes(v.data(), static_cast<std::size_t>(n) * sizeof(T));
+        if constexpr (kBigEndianHost && !kOneByte<T>) {
+            for (T &item : v) pod(item);
+        } else {
+            bytes(v.data(), static_cast<std::size_t>(n) * sizeof(T));
+        }
     }
 
     template <typename T, typename F>

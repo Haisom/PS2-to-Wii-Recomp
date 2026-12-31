@@ -1,3 +1,5 @@
+#include "ps2/spans.hpp"
+#include "ps2/phase.hpp"
 #include "dmac.hpp"
 #include "gs/gif.hpp"
 #include "vif.hpp"
@@ -5,7 +7,7 @@
 #include "gs/gs.hpp"
 #include "gs/queue.hpp"
 #include "hw.hpp"
-#ifndef PS2WII_STATIC_ONLY
+#if !defined(PS2WII_STATIC_ONLY) && !defined(PS2_NO_LIVE)  // (the desktop WebGPU backend)
 #include "gs/gpu/hwdraw.hpp"
 #endif
 #include "interp.hpp"
@@ -78,6 +80,9 @@ extern "C" void ps2wii_trace_sync(const char *stage);
 
 namespace ps2 {
 
+std::uint64_t g_mix[8] = {};  // (generated.hpp)
+std::uint64_t g_held[8] = {};  // (eerecomp with PS2_EE_MIX: registers written back, read after a call, read at an entry; entries)
+
 Cpu g_cpu;
 Options g_options;
 
@@ -135,6 +140,19 @@ std::vector<Event> g_events;
 std::atomic<bool> g_halted{false};  // set by the window thread when it is closed, read by the emulation thread (and the vector unit loops)
 std::string g_halt_reason;
 std::uint64_t g_frames = 0;
+// (draw_every 0: a frame is left out when the schedule is more than a fifth of a frame behind, and never more than
+// two in a row, so the picture keeps moving on a host that is far too slow)
+bool g_skip_next = false;
+unsigned g_skipped_in_a_row = 0;
+void note_frame_drawn() {
+    if (g_options.draw_every == 0) {
+        g_frame_not_drawn = g_skip_next && g_skipped_in_a_row < 2;
+        g_skipped_in_a_row = g_frame_not_drawn ? g_skipped_in_a_row + 1 : 0;
+        g_skip_next = false;
+        return;
+    }
+    g_frame_not_drawn = g_options.draw_every > 1 && g_frames % g_options.draw_every != 0;
+}
 #if defined(PS2WII_WII)
 std::atomic<std::uint32_t> g_dispatch_heartbeat{0};
 #endif
@@ -285,10 +303,20 @@ void latch_pads() {
     }
 }
 
+std::uint64_t g_ee_executed = 0;  // PS2_EE_COUNT
+void count_frames() {
+    static const bool on = std::getenv("PS2_EE_COUNT") != nullptr;
+    if (!on || g_frames % 60) return;
+    static std::uint64_t last = 0;
+    std::fprintf(stderr, "[ee-count] frame %llu: %.3f M cycles a frame (spin skips included)\n", static_cast<unsigned long long>(g_frames), static_cast<double>(g_ee_executed - last) / 60e6);
+    last = g_ee_executed;
+}
+
 // PS2_TIME=<from>[,<count>] (count 500 if not given): the wall time per frame of frames <from> to <from>+<count>, as one [time] line.
 // The frame numbers are those of --press and PS2_TRACE_DRAWS, which go on after --load-state; a <from> below the run's first frame
 // counts from that frame instead, so PS2_TIME=1 means "from the start of this run" with a state as without (issue #122).
 void time_frames() {
+    count_frames();
     static const char *spec = std::getenv("PS2_TIME");  // read on the first frame, after switches.txt is applied
     if (!spec) return;
     static const std::uint64_t asked = std::strtoull(spec, nullptr, 10);
@@ -380,7 +408,9 @@ void path1_vblank_fence();
 void path1_vblank_hand_on();
 
 void vblank() {
+    const spans::Span span(spans::kVblank);
     ++g_frames;
+    note_frame_drawn();
 #if defined(PS2WII_WII)
     ps2wii_guest_progress(static_cast<std::uint32_t>(g_frames), g_cpu.pc,
                           g_dispatch_heartbeat.load(std::memory_order_relaxed));
@@ -513,6 +543,7 @@ void idle(Cpu &c) {
         return;
     }
     next = std::min(next, now() + kEeClock / 2000);
+    g_ee_executed += static_cast<std::uint64_t>(g_given - c.budget);
     g_base = std::max(now(), next);
     g_given = 0;
     c.budget = 0;
@@ -557,10 +588,17 @@ std::uint64_t rtc_seconds() {
 std::uint64_t hblank_cycles() { return g_options.pal ? kEeClock * 2u / (50u * 625u) : kEeClock * 1001u * 2u / (60000u * 525u); }
 
 void set_budget(Cpu &c, std::int64_t cycles) {
+    g_ee_executed += static_cast<std::uint64_t>(g_given - c.budget);
     ++g_slices;
     g_base = now();
     g_given = cycles * g_ee_speed / 100;
     c.budget = static_cast<std::int32_t>(g_given);
+}
+
+void clock_back(Cpu &c, std::uint64_t at, std::int32_t budget) {
+    g_base = at;
+    g_given = budget;
+    c.budget = budget;
 }
 
 void schedule(int event, std::uint64_t at, std::function<void()> action) {
@@ -591,6 +629,9 @@ namespace vu {
 const std::atomic<bool> *g_stop = &g_halted;  // compiled VU1 loops read the flag itself (vu_ops.hpp)
 }
 const std::string &halt_reason() { return g_halt_reason; }
+ExecRequest g_exec_request;
+const ExecRequest &exec_request() { return g_exec_request; }
+void set_exec_request(const ExecRequest &request) { g_exec_request = request; }
 
 bool request_state_operation(bool loading, const char *path, void (*complete)(bool, bool)) {
     std::lock_guard<std::mutex> lock(g_state_mutex);
@@ -690,6 +731,7 @@ void machine_state(state::Stream &s) {
     s.pod(g_base);
     s.pod(g_given);
     s.pod(g_frames);
+    note_frame_drawn();
     s.pod(g_iop_synced);
     const bool forced_rate = g_options.rate_forced, forced_pal = g_options.pal;
     s.pod(g_options.pal);
@@ -757,8 +799,32 @@ bool load_state(const std::string &path) {
         std::fprintf(stderr, "[state] cannot open %s\n", path.c_str());
         return false;
     }
-    const std::vector<std::uint8_t> data{std::istreambuf_iterator<char>(in), {}};
-    if (!load_state(data.data(), data.size())) return false;
+    in.close();
+    // read as it is parsed, not as a whole first: a state is larger than the memory a console has to spare
+    struct FileReader : state::Stream {
+        explicit FileReader(std::FILE *f) : state::Stream(false), file(f) {}
+        void bytes(void *data, std::size_t size) override {
+            if (size && std::fread(data, 1, size, file) != size) throw std::runtime_error("state file is truncated");
+        }
+        std::FILE *file;
+    };
+    std::FILE *file = os::open(path, "rb");
+    if (!file) {
+        std::fprintf(stderr, "[state] cannot open %s\n", path.c_str());
+        return false;
+    }
+    bool loaded = false;
+    try {
+        FileReader r(file);
+        machine_state(r);
+        g_resumed = true;
+        std::fprintf(stderr, "[state] loaded frame %llu\n", static_cast<unsigned long long>(g_frames));
+        loaded = true;
+    } catch (const std::exception &e) {
+        std::fprintf(stderr, "[state] cannot load: %s\n", e.what());
+    }
+    std::fclose(file);
+    if (!loaded) return false;
     quick::card_note(os::path(path));  // a state made by a quick key has a copy of its memory card beside it; says so if the card differs
     return true;
 }
@@ -787,6 +853,9 @@ std::string quick_newest_state() { return {}; }
 #endif
 
 std::uint64_t frame_count() { return g_frames; }
+bool g_frame_not_drawn = false;
+void frame_late(std::uint32_t late_us) { g_skip_next = late_us > 3300u; }
+
 
 bool load_elf(const std::string &path, std::uint32_t &entry, std::string *error) {
     if (error) error->clear();
@@ -863,11 +932,8 @@ bool load_elf(std::span<const std::uint8_t> data, std::uint32_t &entry, std::str
     };
     if (data.size() < 52) return fail("file is shorter than an ELF32 header");
     if (std::memcmp(data.data(), "\x7f" "ELF", 4) != 0) return fail("invalid ELF magic");
-    const auto u32 = [&](std::size_t o) {
-        return std::uint32_t{data[o]} | (std::uint32_t{data[o + 1]} << 8) |
-               (std::uint32_t{data[o + 2]} << 16) | (std::uint32_t{data[o + 3]} << 24);
-    };
-    const auto u16 = [&](std::size_t o) { return std::uint16_t{data[o]} | (std::uint16_t{data[o + 1]} << 8); };
+    const auto u32 = [&](std::size_t o) { return load<std::uint32_t>(data.data() + o); };
+    const auto u16 = [&](std::size_t o) { return load<std::uint16_t>(data.data() + o); };
     if (!g_boot_program.known) note_boot_program(data);
     entry = u32(24);
     const std::uint32_t phoff = u32(28);
@@ -926,8 +992,18 @@ bool load_elf(std::span<const std::uint8_t> data, std::uint32_t &entry, std::str
     return true;
 }
 
+namespace phase {
+bool g_on = false;
+std::uint64_t g_ticks[kKinds];
+std::uint32_t g_calls[kKinds];
+bool g_counted = false;
+std::uint64_t g_counts[kKinds][4];
+}
+
 void sync_iop() {
+    const phase::Scope phase_scope(phase::kIop);
     const cost::Timer whole(cost::kSync);
+    const spans::Span span(spans::kIop);
     const std::uint64_t t = now();
     if (t > g_iop_synced) {
         iop::run(t - g_iop_synced);
@@ -1488,10 +1564,22 @@ int run() {
         if (std::FILE *f = os::open(path, "wb")) {
             std::fwrite(g_ram, 1, kRamSize, f);
             std::fwrite(iop::ram_ptr(0), 1, iop::kRamSize, f);
-            std::fwrite(iop::spu2::ram(), 2, 1u << 20, f);
+            // the sound memory holds its halfwords as the host has them: written little-endian, so dumps of two hosts compare
+            for (std::uint32_t i = 0; i < (1u << 20); ++i) {
+                const std::uint16_t word = le(iop::spu2::ram()[i]);
+                std::fwrite(&word, 2, 1, f);
+            }
             std::fclose(f);
         }
     }
+    if (std::uint64_t all = g_mix[0] + g_mix[1] + g_mix[2] + g_mix[3] + g_mix[4] + g_mix[5] + g_mix[6] + g_mix[7])
+        std::fprintf(stderr, "[ee-mix] %llu instructions: integer %.1f %%, load/store %.1f %%, FPU %.1f %%, COP2 %.1f %%, 128-bit %.1f %%, multiply/divide %.1f %%, branch %.1f %%, call %.1f %%\n",
+                     static_cast<unsigned long long>(all), 100.0 * g_mix[0] / all, 100.0 * g_mix[1] / all, 100.0 * g_mix[2] / all, 100.0 * g_mix[3] / all, 100.0 * g_mix[4] / all,
+                     100.0 * g_mix[5] / all, 100.0 * g_mix[6] / all, 100.0 * g_mix[7] / all);
+    if (g_held[3])
+        std::fprintf(stderr, "[ee-mix] registers: %llu written back, %llu read after a call, %llu read at %llu entries; calls: %llu inside a unit, %llu to another, %llu by a register, %llu of a copied function\n",
+                     static_cast<unsigned long long>(g_held[0]), static_cast<unsigned long long>(g_held[1]), static_cast<unsigned long long>(g_held[2]), static_cast<unsigned long long>(g_held[3]),
+                     static_cast<unsigned long long>(g_held[4]), static_cast<unsigned long long>(g_held[5]), static_cast<unsigned long long>(g_held[6]), static_cast<unsigned long long>(g_held[7]));
     gs::stats();
     kernel::pace_report();
     unmapped_report();
@@ -1516,7 +1604,7 @@ bool present_frame() { return gs::present(); }
 void read_switches() {
     kernel::g_trace_irq = std::getenv("PS2_TRACE_INTC") != nullptr;  // PS2_TRACE_INTC=1: the interrupt trace
     read_dispatch_switches();                                          // PS2_INTERP_RANGE
-#ifndef PS2WII_STATIC_ONLY
+#if !defined(PS2WII_STATIC_ONLY) && !defined(PS2_NO_LIVE)  // (the desktop WebGPU backend)
     gs::gpu::hw::read_switches();                                      // PS2_GPU_HW_MEMLOG
 #endif
 }

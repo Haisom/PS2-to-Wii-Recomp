@@ -80,7 +80,7 @@ def runtime_checks(run, temp, cxx):
         if source.stem == "vu_wrap":
             recomp = native.parent / "recomp"
             extra = ["-I", native / "include", "-I", native / "src", "-I", recomp,
-                     recomp / "vurecomp_gen.cpp"]
+                     recomp / "vurecomp_gen.cpp", recomp / "vufast_gen.cpp"]
         run(cxx, "-std=c++20", "-UNDEBUG", "-I", "wii-runner/include",
             "-I", "wii-input/include", source, *extra, "-o", binary)
         if source.stem == "vu_wrap":

@@ -679,18 +679,21 @@ bool fill_color_sprite(const Setup &s, const Vertex &q, unsigned left, unsigned 
     } else {
         // ((Cs - Cd) * f >> 7) + Cd equals (Cs * f + Cd * (128 - f)) >> 7
         // even for Cs < Cd. Each sum fits in 15 bits, so red and blue
-        // can share a multiply. The Wii sees the bytes as 0xRRGGBBAA.
+        // can share a multiply. The Wii sees the bytes as 0xRRGGBBAA, a
+        // little-endian host as 0xAABBGGRR.
         constexpr std::uint32_t rb = 0x00ff00ffu, green = 0x0000ff00u;
-        const auto src_rb = ((encoded >> 8) & rb) * factor;
-        const auto src_g = ((encoded >> 8) & green) * factor;
+        constexpr unsigned shift = kBigEndianHost ? 8 : 0;
+        const auto placed_alpha = kBigEndianHost ? alpha : alpha << 24;
+        const auto src_rb = ((encoded >> shift) & rb) * factor;
+        const auto src_g = ((encoded >> shift) & green) * factor;
         const auto inverse = 128u - factor;
         walk_sprite(s, left, top, right, bottom, [=](std::uint8_t *dst) __attribute__((always_inline)) {
             std::uint32_t old;
             std::memcpy(&old, dst, 4);
-            const auto dst_rgb = old >> 8;
+            const auto dst_rgb = old >> shift;
             const auto mixed_rb = ((src_rb + (dst_rgb & rb) * inverse) >> 7) & rb;
             const auto mixed_g = ((src_g + (dst_rgb & green) * inverse) >> 7) & green;
-            const auto color_out = ((mixed_rb | mixed_g) << 8) | alpha;
+            const auto color_out = ((mixed_rb | mixed_g) << shift) | placed_alpha;
             const auto value = (color_out & ~keep) | (old & keep);
             std::memcpy(dst, &value, 4);
         });
@@ -731,7 +734,8 @@ bool copy_rgb24_pages(const Setup &s, const Vertex &p, const Vertex &q,
         std::memcpy(&a, src, 4);
         std::memcpy(&b, dst, 4);
         // The Wii sees the high guest byte in the native low byte.
-        b = (a & 0xffffff00u) | (b & 0xffu);
+        constexpr std::uint32_t rgb = kBigEndianHost ? 0xffffff00u : 0x00ffffffu;
+        b = (a & rgb) | (b & ~rgb);
         std::memcpy(dst, &b, 4);
     };
     for (unsigned y = 0; y < height; y += 32) {

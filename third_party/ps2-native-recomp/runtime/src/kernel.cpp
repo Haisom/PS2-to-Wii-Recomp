@@ -1,3 +1,4 @@
+#include "ps2/spans.hpp"
 #include "kernel.hpp"
 #include "dispatch_cache.hpp"
 
@@ -22,6 +23,10 @@
 #include <deque>
 #include <map>
 #include <vector>
+
+namespace ps2 {
+inline void state_swap(ThreadContext &v) { state::swap_fields(v.r, v.hi, v.lo, v.sa, v.pc, v.f, v.facc, v.fcr31); }
+}
 
 #if defined(PS2WII_WII) && defined(PS2WII_BOOT_DIAGNOSTICS)
 #include "iop/iop.hpp"
@@ -65,6 +70,7 @@ struct Thread {
     std::uint64_t order{};
     ThreadContext context{};
 };
+inline void state_swap(Thread &v) { ps2::state::swap_fields(v.id, v.status, v.priority, v.init_priority, v.entry, v.stack, v.stack_size, v.gp, v.heap, v.option, v.attr, v.wakeups, v.wait, v.wait_id, v.order, v.context); }
 
 struct Semaphore {
     int count{};
@@ -82,6 +88,7 @@ struct Handler {
     std::uint32_t arg{};
     std::uint32_t gp{};
 };
+inline void state_swap(Handler &v) { ps2::state::swap_fields(v.id, v.cause, v.address, v.arg, v.gp); }
 
 struct Alarm {
     std::uint32_t callback{};
@@ -89,6 +96,7 @@ struct Alarm {
     std::uint32_t gp{};
     std::uint64_t due{};
 };
+inline void state_swap(Alarm &v) { ps2::state::swap_fields(v.callback, v.arg, v.gp, v.due); }
 
 std::map<int, Thread> g_threads;
 std::map<int, Semaphore> g_semas;
@@ -1228,7 +1236,7 @@ std::string routine_report(const char *prefix) {
     const std::uint64_t since = g_live_frame.load(std::memory_order_relaxed), frames = frame_count();
     // Read while the emulation may be running: one word each, a hint of where the code is, not an exact place.
     const std::uint32_t pc = std::atomic_ref<std::uint32_t>(g_cpu.pc).load(std::memory_order_relaxed) & ~kUnwind;
-    const std::uint32_t ra = g_cpu.r[31].w.atomic_load(0, std::memory_order_relaxed);
+    const std::uint32_t ra = std::atomic_ref<std::uint32_t>(g_cpu.r[31].w[0]).load(std::memory_order_relaxed);
     char b[256];
     std::snprintf(b, sizeof b, " at 0x%08X is running since frame %llu (%llu frames ago); pc 0x%08X ra 0x%08X\n",
                   g_live_address.load(std::memory_order_relaxed), static_cast<unsigned long long>(since),
@@ -1365,6 +1373,19 @@ void handle_syscall(Cpu &c, std::uint32_t pc) {
         };
         std::vector<std::string> args;
         for (std::uint32_t i = 0; argv && i < argc; ++i) args.push_back(text(ld32(argv + 4 * i)));
+        if (g_options.exec_in_runner) {
+            // (the runner starts the other program itself, with that program's own translation: exec_request)
+            ExecRequest request;
+            request.asked = true;
+            if (load) request.path = text(arg(c, 0));
+            request.args = args;
+            set_exec_request(request);
+            std::string what = "program asked to run another executable";
+            if (!request.path.empty()) what += ": " + request.path;
+            for (const std::string &a : request.args) what += " " + a;
+            halt(what);
+            break;
+        }
         if (load) {
             std::string why;
             const std::string path = text(arg(c, 0));
@@ -1789,6 +1810,7 @@ const char *syscall_name(std::uint32_t n) {
 namespace ps2 {
 
 void syscall(Cpu &c, std::uint32_t pc) {
+    const spans::Span span(spans::kSyscall);
     ++hw::g_slow_seq;  // a system call is something a waiting loop is not skipped over (hw.cpp, spin_watch)
     kernel::handle_syscall(c, pc);
     // On the console a system call returns with ERET, and an interrupt that is pending and enabled at that moment is taken at

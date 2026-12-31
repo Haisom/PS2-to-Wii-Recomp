@@ -1,5 +1,8 @@
 #pragma once
 
+#include "ps2/cpu.hpp"
+#include "ps2/state.hpp"
+
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -30,6 +33,8 @@ struct Cpu {
     std::uint32_t status, cause, epc;
 };
 
+inline void state_swap(Cpu &v) { ps2::state::swap_fields(v.r, v.hi, v.lo, v.pc, v.npc, v.status, v.cause, v.epc); }
+
 struct NativeModuleLayout {
     const char *name;
     std::uint32_t base;
@@ -59,13 +64,23 @@ extern Cpu g_cpu;
 
 inline std::uint32_t phys(std::uint32_t a) { return a & 0x1FFFFFFFu; }
 
-inline std::uint8_t *ram_ptr(std::uint32_t a) { return g_ram + (phys(a) & (kRamSize - 1)); }
+// (to read from: whoever writes the IOP's memory says so, ram_w)
+inline const std::uint8_t *ram_ptr(std::uint32_t a) { return g_ram + (phys(a) & (kRamSize - 1)); }
 
-inline std::uint32_t ram32(std::uint32_t a) {
-    return ps2::load<std::uint32_t>(ram_ptr(a));
+// To write `bytes` bytes from a on. The interpreter keeps the words of the blocks it has run and compares them with
+// the memory again only after a write where one of them lies (cpu.cpp): every write that is not an instruction's own
+// goes through here, or says so afterwards with ram_written (the bytes from the offset `at` of g_ram).
+void ram_written(std::uint32_t at, std::uint32_t bytes);
+inline std::uint8_t *ram_w(std::uint32_t a, std::uint32_t bytes) {
+    const std::uint32_t at = phys(a) & (kRamSize - 1);
+    ram_written(at, bytes);
+    return g_ram + at;
 }
 
-inline void set_ram32(std::uint32_t a, std::uint32_t v) { ps2::store(ram_ptr(a), v); }
+// IOP memory is little-endian on every host (ps2/cpu.hpp, load and store)
+inline std::uint32_t ram32(std::uint32_t a) { return load<std::uint32_t>(ram_ptr(a)); }
+
+inline void set_ram32(std::uint32_t a, std::uint32_t v) { store<std::uint32_t>(ram_w(a, 4), v); }
 
 inline std::string ram_string(std::uint32_t a, std::size_t limit = 256) {
     std::string s;
@@ -81,6 +96,11 @@ std::uint8_t read8(std::uint32_t a);
 std::uint16_t read16(std::uint32_t a);
 std::uint32_t read32(std::uint32_t a);
 void write8(std::uint32_t a, std::uint8_t v);
+// (bytes in a row, as write8 would one by one: a read from the disc)
+void write_bytes(std::uint32_t a, const std::uint8_t *data, std::size_t bytes);
+// `sectors` of the disc from `sector` into the IOP's memory at `a`: straight into it where it lies in RAM, else
+// through a buffer and write_bytes. False: the disc could not be read.
+bool read_disc_to(std::uint32_t a, std::uint32_t sector, std::uint32_t sectors);
 void write16(std::uint32_t a, std::uint16_t v);
 void write32(std::uint32_t a, std::uint32_t v);
 // PS2_WATCH_IOP (hw.cpp): the library functions that write memory on the IOP's behalf say so here

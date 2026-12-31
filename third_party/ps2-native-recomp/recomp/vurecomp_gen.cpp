@@ -1,4 +1,5 @@
 #include "vurecomp_gen.hpp"
+#include "vufast_gen.hpp"
 
 #include "ps2/os.hpp"
 #include "ps2/vu_ops.hpp"
@@ -1042,7 +1043,8 @@ std::string generate(const Program &p0, std::string &name, const std::vector<Pro
     // Unit 1: the program is a body that every float instruction lives in, and a small function around it that sets the rounding
     // toward zero and the "denormals are zero" bit of the processor for the body (when the program has float arithmetic at all) and
     // does a hop to the interpreter after it.
-    const std::string head = !lazy ? std::format("void {}(Vu0Regs &r, std::uint8_t *mem) {{\n", name)
+    // (VU1's registers are the floats here: vu_ops.hpp, floats1)
+    const std::string head = !lazy ? std::format("void {}(Vu0Regs &r, std::uint8_t *mem) {{\n{}", name, p.unit == 1 ? "    vu::floats1();\n" : "")
                              : any_arith ? std::format("PS2_VU_BODY void {}_b(Vu0Regs &r, std::uint8_t *mem, VuDaz &daz, std::uint32_t &hop) {{\n    (void)daz;\n", name)
                                          : std::format("static inline __attribute__((always_inline)) void {}_b(Vu0Regs &r, std::uint8_t *mem, std::uint32_t &hop) {{\n", name);
     // The MAC flags worked out where they are read (vu-sticky): for VU1 programs that read the MAC flags but not the status. The
@@ -1290,7 +1292,7 @@ std::string generate(const Program &p0, std::string &name, const std::vector<Pro
     const std::string pad = any_arith ? "        " : "    ";
     const std::string run = !sticky_split ? std::format("{}_b({});", name, args)
                                           : std::format("if ((r.status & 0xC0u) == 0xC0u) {0}_b<false>({1});\n{2}else {0}_c({1});", name, args, pad);
-    o += std::format("void {0}(Vu0Regs &r, std::uint8_t *mem) {{\n    std::uint32_t hop = kNoHop;\n    {1}\n    if (hop != kNoHop) vu::interpret(1, hop);\n}}\n\n", name,
+    o += std::format("void {0}(Vu0Regs &r, std::uint8_t *mem) {{\n    vu::floats1();\n    std::uint32_t hop = kNoHop;\n    {1}\n    if (hop != kNoHop) vu::interpret(1, hop);\n}}\n\n", name,
                      !any_arith ? run : sticky_split ? std::format("{{\n        VuDaz daz;\n        {}\n    }}", run) : std::format("{{ VuDaz daz; {} }}", run));
     return o;
 }
@@ -1397,7 +1399,18 @@ Result generate_files(std::vector<Input> inputs, const fs::path &out_dir, std::u
     for (const Program &q : programs)
         if (q.unit == 0) vu0_peers.push_back(q);
     for (std::size_t i = 0; i < programs.size(); ++i) {
-        std::string name, body = generate(programs[i], name, &vu0_peers, strict_aot);
+        std::string name, body;
+        if (g_fast) {
+            // the fast generator: VU1 programs with the host's floats; what it cannot do stays with the interpreter
+            std::string why;
+            body = generate_fast(programs[i].code, programs[i].entry, programs[i].key, programs[i].unit, name, why);
+            if (name.empty()) {
+                std::fprintf(stderr, "vu%d %016llX at %04X: left to the interpreter (%s)\n", programs[i].unit, static_cast<unsigned long long>(programs[i].key), programs[i].entry, why.c_str());
+                continue;
+            }
+        } else {
+            body = generate(programs[i], name, &vu0_peers, strict_aot);
+        }
         if (name.empty()) {
             std::fprintf(stderr, "vu%d %016llX at %04X: unsupported control flow, instruction, or pipeline plan%s\n", programs[i].unit,
                          static_cast<unsigned long long>(programs[i].key), programs[i].entry, strict_aot ? "; rejected for strict AOT" : "; using interpreter");
@@ -1426,7 +1439,8 @@ Result generate_files(std::vector<Input> inputs, const fs::path &out_dir, std::u
     std::map<std::size_t, std::string> files;
     for (std::size_t i = 0; i < programs.size(); ++i) files[programs[i].group] += bodies[i];
     for (const auto &[group, bodies_text] : files) {
-        std::string text = "#include \"ps2/vu_ops.hpp\"\n#include <cstdio>\n\nnamespace gen {\n\nusing namespace ps2;\nusing namespace ps2::vuops;\n\n";
+        std::string text = g_fast ? "#include \"ps2/vu_fast.hpp\"\n\nnamespace gen {\n\nusing namespace ps2;\nusing namespace ps2::vufast;\n\n"
+                                  : "#include \"ps2/vu_ops.hpp\"\n#include <cstdio>\n\nnamespace gen {\n\nusing namespace ps2;\nusing namespace ps2::vuops;\n\n";
         text += bodies_text;
         text += "}\n";
         put(std::format("vu1_{:03}.cpp", group), text);
