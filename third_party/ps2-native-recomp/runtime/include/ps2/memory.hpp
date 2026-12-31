@@ -63,34 +63,23 @@ inline T *fast(std::uint32_t a) {
 
 template <typename T>
 inline T load(const void *p) {
-    T v;
 #if defined(PS2WII_WII)
-    if constexpr (std::is_arithmetic_v<T> && sizeof(T) > 1) {
-        const auto *src = static_cast<const std::uint8_t *>(p);
-        auto *dst = reinterpret_cast<std::uint8_t *>(&v);
-        for (std::size_t i = 0; i < sizeof(T); ++i) dst[i] = src[sizeof(T) - i - 1];
-    } else {
-        std::memcpy(&v, p, sizeof v);
-    }
-#else
-    std::memcpy(&v, p, sizeof v);
+    if constexpr (std::is_arithmetic_v<T>) return detail::reg_load_le<T>(p);
 #endif
+    T v;
+    std::memcpy(&v, p, sizeof v);
     return v;
 }
 
 template <typename T>
 inline void store(void *p, T v) {
 #if defined(PS2WII_WII)
-    if constexpr (std::is_arithmetic_v<T> && sizeof(T) > 1) {
-        const auto *src = reinterpret_cast<const std::uint8_t *>(&v);
-        auto *dst = static_cast<std::uint8_t *>(p);
-        for (std::size_t i = 0; i < sizeof(T); ++i) dst[i] = src[sizeof(T) - i - 1];
-    } else {
-        std::memcpy(p, &v, sizeof v);
+    if constexpr (std::is_arithmetic_v<T>) {
+        detail::reg_store_le(p, v);
+        return;
     }
-#else
-    std::memcpy(p, &v, sizeof v);
 #endif
+    std::memcpy(p, &v, sizeof v);
 }
 
 inline void load128(const void *p, Reg128 &out) {

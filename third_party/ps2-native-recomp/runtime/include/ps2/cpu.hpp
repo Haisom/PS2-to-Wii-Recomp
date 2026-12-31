@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cstring>
 #include <atomic>
+#include <type_traits>
 
 namespace ps2 {
 
@@ -20,18 +21,36 @@ using f32x4 = float __attribute__((vector_size(16)));
 #if defined(PS2WII_WII)
 namespace detail {
 
+// Little-endian guest bytes as a value of the big-endian host, and back. GCC makes one byte-reversed load or store
+// (lwbrx, stwbrx) of a whole word swapped by its builtin. Copied byte by byte it was a loop through the stack.
+template <std::size_t Bytes>
+using RawBits = std::conditional_t<Bytes == 1, std::uint8_t,
+                std::conditional_t<Bytes == 2, std::uint16_t,
+                std::conditional_t<Bytes == 4, std::uint32_t, std::uint64_t>>>;
+
+inline std::uint8_t swap_bytes(std::uint8_t v) { return v; }
+inline std::uint16_t swap_bytes(std::uint16_t v) { return __builtin_bswap16(v); }
+inline std::uint32_t swap_bytes(std::uint32_t v) { return __builtin_bswap32(v); }
+inline std::uint64_t swap_bytes(std::uint64_t v) { return __builtin_bswap64(v); }
+
 template <typename T>
-inline T reg_load_le(const std::uint8_t *bytes) {
+[[gnu::always_inline]] inline T reg_load_le(const void *bytes) {
+    RawBits<sizeof(T)> raw;
+    static_assert(sizeof raw == sizeof(T));
+    std::memcpy(&raw, bytes, sizeof raw);
+    raw = swap_bytes(raw);
     T value;
-    auto *out = reinterpret_cast<std::uint8_t *>(&value);
-    for (std::size_t i = 0; i < sizeof(T); ++i) out[i] = bytes[sizeof(T) - i - 1];
+    std::memcpy(&value, &raw, sizeof value);
     return value;
 }
 
 template <typename T>
-inline void reg_store_le(std::uint8_t *bytes, T value) {
-    const auto *in = reinterpret_cast<const std::uint8_t *>(&value);
-    for (std::size_t i = 0; i < sizeof(T); ++i) bytes[i] = in[sizeof(T) - i - 1];
+[[gnu::always_inline]] inline void reg_store_le(void *bytes, T value) {
+    RawBits<sizeof(T)> raw;
+    static_assert(sizeof raw == sizeof(T));
+    std::memcpy(&raw, &value, sizeof raw);
+    raw = swap_bytes(raw);
+    std::memcpy(bytes, &raw, sizeof raw);
 }
 
 template <typename T, std::size_t N>
