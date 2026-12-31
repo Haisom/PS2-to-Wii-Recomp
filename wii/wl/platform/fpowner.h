@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // The floating-point unit's owner: libogc's lazy FP rule kept when a thread ends, and the probes that
-// watch the rule on the console (card 41's query walk that never ended: ~/wl-work/hwacc/queryroot).
+// watch the rule on the console (card 41's query walk that never ended).
 //
 // libogc (tuxedo) switches the FP registers lazily. SPRG2 holds the running thread's KThread and SPRG3
 // the thread whose values the FP registers hold (SPRG0-SPRG3 are the operating system's: Broadway

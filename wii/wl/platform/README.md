@@ -834,8 +834,8 @@ checked against them, not trusted: where it differs, `wii/gx_wii.c` does what th
 | Triple buffering holds the display copy back from an XFB still shown (GX 13.7.2 p148; man GXEnableBreakPt) | no breakpoint: the CPU waits for a free XFB (`wl_platform_video_back_buffer`) and the retrace shows an XFB once its copy's token passed | `WlVideoStats` |
 
 The rules met elsewhere (TMEM, TLUTs, EFB copies, the TEV) are in their own modules' notes. The local
-audit (each rule with its source, the symptom on the console when broken, and this code's lines) is
-`~/wl-work/sdk-notes/gx-init-fifo.md` (not in the repository: it quotes the documents).
+audit (each rule with its source, the symptom on the console when broken, and this code's lines) is kept
+outside the repository: it quotes the documents.
 
 The GX thread's claim has a switch, `gxthreadold` (`WL_XB_GXTHREADOLD`: libogc's `GX_SetCurrentGXThread`
 alone); the GXInit state's and the frame's invalidations have `gxinitold` and `gxframeinvold`, the XF
