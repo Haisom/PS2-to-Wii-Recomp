@@ -453,7 +453,7 @@ def boot_path(iso: IsoImage) -> str:
     system_cnf = iso.find(["SYSTEM.CNF"])
     if system_cnf.is_directory:
         raise DiscError("SYSTEM.CNF is a directory, not a file.")
-    cnf = iso.read_entry(system_cnf, limit=1024 * 1024).decode("latin-1").lstrip("\ufeff")
+    cnf = iso.read_entry(system_cnf, limit=1024 * 1024).removeprefix(b"\xef\xbb\xbf").decode("latin-1")
 
     boot_values: dict[str, str] = {}
     for line in cnf.splitlines():

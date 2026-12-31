@@ -80,6 +80,9 @@ None of these change what `eerecomp` does without them.
 
 | Tool | What it does |
 |---|---|
+| `disc.py`, `mkiso.py` | turn a CD dumped as BIN and CUE into an ISO, list and extract its files; make a small test disc |
+| `mcformat.py` | makes an empty formatted memory card for `--memcard`, or checks one |
+| `wavcheck.py` | looks for gaps, clicks and a wrong length in a sound recording (needs NumPy) |
 | `ps2_disc.py` | splits a disc image for FAT32, or packs the sectors some runs read |
 | `dolphin_run.py` | runs a program in Dolphin without a window and reports its log, pictures and time |
 | `wii_net_run.py` | sends a build to a Wii in the Homebrew Channel, runs it and brings back its log and files |

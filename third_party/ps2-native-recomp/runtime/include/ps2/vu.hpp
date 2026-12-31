@@ -484,6 +484,10 @@ PS2_VU4 void ftoi4(Vu0Regs &v, unsigned dest, unsigned ft, unsigned fs, int frac
     v4::keep(v, dest, ft, (whole & ~big) | (most & big));
 }
 
+// (a run of sums as eerecomp writes it, below: here always the same instructions as calls)
+#define PS2_VU0_RUN(pc, text, ...) do { __VA_ARGS__; } while (0)
+#define PS2_VU0_RUN_SETTLED(pc, text, ...) do { __VA_ARGS__; } while (0)
+
 #else  // PS2_VU_SCALAR
 // (the last three template arguments say which operands are known to be ordinary numbers, for the vector forms above: a lane
 // at a time there is nothing to save by it)

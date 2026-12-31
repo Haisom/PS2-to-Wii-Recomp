@@ -38,6 +38,20 @@ class WiiToolTests(unittest.TestCase):
             keys.add(vu_static.program_key_moved(bytes(code), pcs, at, 16383))
         self.assertEqual(len(keys), 1)
 
+    def test_a_made_memory_card_checks_and_a_spoiled_one_does_not(self):
+        with TemporaryDirectory() as tmp:
+            tool, card = TOOLS / "mcformat.py", Path(tmp) / "card.ps2"
+
+            def run(*args):
+                return subprocess.run([sys.executable, tool, *args], capture_output=True, text=True).returncode
+
+            self.assertEqual(run(card), 0)
+            self.assertEqual(card.stat().st_size, 16384 * 528)
+            self.assertEqual(run("check", card), 0)
+            self.assertNotEqual(run(card), 0)  # an existing card is not overwritten
+            self.assertEqual(run(card, "--force", "--break-ecc", "0"), 0)
+            self.assertNotEqual(run("check", card), 0)
+
     def test_split_disc_joins_to_the_same_bytes(self):
         with TemporaryDirectory() as tmp:
             iso, out = Path(tmp) / "a.iso", Path(tmp) / "card"

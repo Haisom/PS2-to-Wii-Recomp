@@ -20,7 +20,7 @@ def record(name, block, size, flags=0):
     return row
 
 
-def image(*, machine=8, file_bytes=None, boot_sector=21, code=bytes(4)):
+def image(*, machine=8, file_bytes=None, boot_sector=21, code=bytes(4), config=None):
     sector = 2048
     data = bytearray(22 * sector)
     pvd = 16 * sector
@@ -29,7 +29,8 @@ def image(*, machine=8, file_bytes=None, boot_sector=21, code=bytes(4)):
     root = record(b"\x00", 18, sector, 2)
     data[pvd + 156:pvd + 156 + len(root)] = root
     data[17 * sector:17 * sector + 7] = b"\xffCD001\x01"
-    config = b"BOOT = cdrom0:\\OLD.ELF;1\r\nBOOT2 = cdrom0:\\DEMO.ELF;1\r\n"
+    if config is None:
+        config = b"BOOT = cdrom0:\\OLD.ELF;1\r\nBOOT2 = cdrom0:\\DEMO.ELF;1\r\n"
     ident = b"\x7fELF\x01\x01\x01" + bytes(9)
     elf = struct.pack("<16sHHIIIIIHHHHHH", ident, 2, machine, 1, 0x100000,
                       52, 0, 0x00920000, 52, 32, 1, 0, 0, 0)
@@ -71,6 +72,21 @@ class DiscIntakeTests(unittest.TestCase):
         self.cli("scaffold", "-o", self.out)
         self.assertEqual((self.out / "assets/game.elf").read_bytes(), elf)
         self.assertEqual(self.iso.read_bytes(), original)
+
+    def test_odd_but_valid_system_cnf_names_the_same_program(self):
+        for config in (
+                b"boot2 = cdrom0:\\DEMO.ELF;1\r\n", b"BOOT2\t=\tCDROM0:\\DEMO.ELF;1\r\nVER\t= 1.00\r\n",
+                b"  BOOT2 = cdrom0:\\DEMO.ELF;1   \r\n", b"VER = 1.00\rBOOT2 = cdrom0:\\DEMO.ELF;1\r",
+                b"\xef\xbb\xbfBOOT2 = cdrom0:\\DEMO.ELF;1\r\n", b"BOOT2 = cdrom0:\\DEMO.ELF\r\n",
+                b"VER = 1.00\nBOOT2 = cdrom0:/DEMO.ELF;1"):
+            with self.subTest(config=config):
+                self.iso.write_bytes(image(config=config)[0])
+                self.assertIn("DEMO.ELF", self.cli("inspect").stdout)
+        for config in (b"VER = 1.00\r\nBOOT20 = x\r\n", b"BOOT2 =\r\n", b"BOOT2 = cdrom0:\\*;1\r\n",
+                       b"BOOT2 = cdrom0:\\SUB\\DEMO.ELF;1\r\n"):
+            with self.subTest(config=config):
+                self.iso.write_bytes(image(config=config)[0])
+                self.cli("inspect", expected=2)
 
     def test_invalid_input_never_creates_a_workspace(self):
         for options, detail in (({"boot_sector": 22}, "outside the image"),
