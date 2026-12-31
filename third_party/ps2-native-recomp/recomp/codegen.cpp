@@ -327,6 +327,7 @@ private:
         label_after_slots();
 
         out_.str({});
+        if (options_.vu0_flags_readers) out_ << "#define PS2_VU0_STICKY 0\n";  // (ps2/vu.hpp)
         out_ << "#define PS2_IMAGE_NAME \"" << (prefix_.empty() ? "main" : prefix_) << "\"\n#include \"units.hpp\"\n#include \"ps2/unit_memory.hpp\"\n\n";
         if (cache_on_) out_ << "#if defined(__GNUC__) && !defined(__clang__)\n#pragma GCC diagnostic ignored \"-Wmaybe-uninitialized\"\n#endif\n\n";
         out_ << "#if defined(PS2WII_BOOT_DIAGNOSTICS)\n"

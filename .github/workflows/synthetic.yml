@@ -82,6 +82,7 @@ jobs:
           cat >> "$GITHUB_STEP_SUMMARY" <<'SUMMARY'
           ### Synthetic Wii program
 
+          - Run the runtime's own tests (I/O processor, disc, memory card, SIF, VIF, GIF, vector instructions) on x86-64 and on big-endian PowerPC.
           - Compile the whole Wii runtime and runner with devkitPPC and libogc.
           - Link them with the recompiled synthetic boot ELF and package a DOL.
           - Boot the synthetic disc in the GX runner's PC checker, on x86-64 and on big-endian PowerPC under QEMU, then link its Wii programs.
@@ -89,5 +90,6 @@ jobs:
           Reproduce with `docker run --rm -v "$PWD:/work" ps2wii-dev`. No Wii program is run here.
           SUMMARY
           run() { docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/work" ps2wii-dev bash "$1"; }
+          run tests/check_runtime.sh
           run tests/check_wii_link.sh
           run tests/check_wii_port.sh

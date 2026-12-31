@@ -192,15 +192,11 @@ bool read_bytes(std::uint64_t offset, void *out, std::size_t size) {
     return got == size;
 }
 
-bool read(std::uint32_t sector, std::uint32_t count, void *out) {
-    if (!g_reader) return false;
-    const cost::Timer time_it(cost::kDisc);
-    const std::size_t want = static_cast<std::size_t>(count) * kSector;
-    if (cost::on()) cost::g_disc_bytes += want;
-    const auto started = hitch::on() ? hitch::Clock::now() : hitch::Clock::time_point{};
-    const std::size_t got = g_reader(static_cast<std::uint64_t>(sector) * kSector, out, want);
-    // PS2_DISC_TRACE=<file>: every read as a line "<first sector> <sectors>", for a disc image cut down to what a run reads
-    // (wii/tools/ps2_disc.py pack)
+namespace {
+
+// PS2_DISC_TRACE=<file>: every read as a line "<first sector> <sectors>", for a disc image cut down to what a run reads
+// (wii/tools/ps2_disc.py pack)
+void trace_read(std::uint32_t sector, std::uint32_t count) {
     static std::FILE *const trace_file = [] {
         const std::string path = os::env("PS2_DISC_TRACE");
         return path.empty() ? nullptr : os::open(path, "a");
@@ -209,6 +205,18 @@ bool read(std::uint32_t sector, std::uint32_t count, void *out) {
         std::fprintf(trace_file, "%u %u\n", sector, count);
         std::fflush(trace_file);
     }
+}
+
+}
+
+bool read(std::uint32_t sector, std::uint32_t count, void *out) {
+    if (!g_reader) return false;
+    const cost::Timer time_it(cost::kDisc);
+    const std::size_t want = static_cast<std::size_t>(count) * kSector;
+    if (cost::on()) cost::g_disc_bytes += want;
+    const auto started = hitch::on() ? hitch::Clock::now() : hitch::Clock::time_point{};
+    const std::size_t got = g_reader(static_cast<std::uint64_t>(sector) * kSector, out, want);
+    trace_read(sector, count);
 #if defined(PS2WII_WII) && defined(PS2WII_BOOT_DIAGNOSTICS)
     if (g_indexed) ps2wii::activity.disc_read(static_cast<std::uint64_t>(sector) * kSector, want, got);
 #endif
@@ -304,7 +312,8 @@ bool read_boot_file(const std::string &path, std::size_t limit, std::vector<std:
     // read (a reader over a cut-down image, wii/tools/ps2_disc.py pack, has whole sectors; the read is in PS2_DISC_TRACE too).
     const std::uint32_t sectors = (entry->size + kSector - 1) / kSector;
     out.resize(static_cast<std::size_t>(sectors) * kSector);
-    if (offset + out.size() > g_size || !read(entry->sector, sectors, out.data())) {
+    trace_read(entry->sector, sectors);
+    if (offset + out.size() > g_size || g_reader(offset, out.data(), out.size()) != out.size()) {
         out.resize(entry->size);
         if (g_reader(offset, out.data(), out.size()) != out.size()) {
             out.clear();

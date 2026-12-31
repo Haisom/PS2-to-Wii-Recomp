@@ -14,6 +14,7 @@ check() {
 check converter python3 -m tools.check --suite converter --cxx "${CXX_FOR_BUILD:-g++}"
 check runtime python3 -m tools.check --suite runtime --cxx "${CXX_FOR_BUILD:-g++}"
 check powerpc bash tests/check_powerpc.sh
+check runtime-suite bash tests/check_runtime.sh
 check wii-link bash tests/check_wii_link.sh
 check wii-port bash tests/check_wii_port.sh
 status=0
