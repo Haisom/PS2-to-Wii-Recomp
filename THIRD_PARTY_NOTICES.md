@@ -4,6 +4,7 @@ This file summarizes third-party code present in the source tree. The applicable
 
 - `third_party/ps2-native-recomp/` contains source from [exoteric33/ps2-native-recomp](https://github.com/exoteric33/ps2-native-recomp), pinned in its directory README to commit `cb5c2b671507423ec44ca6cdd18a3a70e9ee193f`. Its MIT license is preserved at `third_party/ps2-native-recomp/LICENSE`.
 - `third_party/ps2-native-recomp/` also contains the Wii work of [wize-logic/tekken5-wii](https://github.com/wize-logic/tekken5-wii) (MIT, with upstream credits to Samir Nuri and exoteric33), merged at the commit its directory README names.
+- `wii/wl/` contains modules of [WiiLibs](https://github.com/wize-logic/WiiLibs) by wize-logic. Its MIT license is preserved at `wii/wl/LICENSE`.
 - The runtime's IPU lookup tables retain the Play! BSD-2-Clause-style notice at `third_party/ps2-native-recomp/runtime/src/ipu/NOTICE`.
 - An altered C++ implementation derived from Mark Adler's `puff.c`/`puff.h` retains the upstream distribution notice in `third_party/ps2-native-recomp/runtime/src/gs/gpu/gpu.cpp`.
 - devkitPPC and libogc are external build dependencies and are not vendored here. Their own licenses apply to those tools and libraries.
