@@ -108,7 +108,10 @@ endif
 
 RUNTIME_SOURCES += $(RUNTIME)/src/iop/cpu_aot.cpp
 
-RUNTIME_OBJECTS := $(patsubst $(ROOT)/%.cpp,$(BUILD_DIR)/%.o,$(RUNTIME_SOURCES))
+# The sound chip's mixing in paired singles (runtime/src/iop/spu2.cpp, the float path).
+RUNTIME_ASM := $(ROOT)/wii/iop/spu2_mix_wii.S
+
+RUNTIME_OBJECTS := $(patsubst $(ROOT)/%.cpp,$(BUILD_DIR)/%.o,$(RUNTIME_SOURCES)) $(patsubst $(ROOT)/%.S,$(BUILD_DIR)/%.o,$(RUNTIME_ASM))
 GAME_OBJECTS := $(wildcard $(PS2WII_GAME_OBJECTS)/*.o)
 
 # Recorded VU microprograms are translated ahead of time by vurecomp and then
@@ -191,6 +194,10 @@ all: $(TARGET).dol
 $(BUILD_DIR)/%.o: $(ROOT)/%.cpp
 	@mkdir -p $(dir $@)
 	$(CXX) $(MACHDEP) $(WII_CXXFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/%.o: $(ROOT)/%.S
+	@mkdir -p $(dir $@)
+	$(CXX) $(MACHDEP) -x assembler-with-cpp -c $< -o $@
 
 $(BUILD_DIR)/third_party/ps2-native-recomp/runtime/src/system.o: $(RUNTIME)/src/quick_keys.inc
 $(BUILD_DIR)/third_party/ps2-native-recomp/runtime/src/system.o $(BUILD_DIR)/third_party/ps2-native-recomp/runtime/src/disc.o $(BUILD_DIR)/wii-runner/overlay_runtime.o: $(ROOT)/wii-runner/include/ps2wii/activity.hpp

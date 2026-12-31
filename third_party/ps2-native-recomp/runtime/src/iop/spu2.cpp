@@ -29,13 +29,50 @@ void bad_span(const char *what, std::uint32_t address, std::uint64_t size, const
 }
 
 namespace ps2::iop::spu2 {
+// One run of a voice's samples for the float path's loops (the Wii's are wii/iop/spu2_mix_wii.S, which reads this by
+// its offsets): `count` samples (at least 1) from `position` in the voice's decoded samples, `step` apart, none of
+// them past the block.
+struct MixRun {
+    const std::int16_t *buffer;
+    std::uint32_t position, step, count;
+    float *dry, *wet, *raw;   // pairs (left, right) for the two sums; one float a sample for raw
+    const std::int16_t *env;  // a level for each sample (ps2_spu2_mix_env)
+    float volumes[4];         // dry left, right, wet left, right
+};
+}
+
+extern "C" {
+// a position's fraction (its low 12 bits) as a float: an int to a float is a store and a load on the Wii
+float ps2_spu2_frac[4096];
+// a block's four bits as the sample they stand for before the shift
+float ps2_spu2_nibble[16];
+#if defined(__wii__)
+std::uint32_t ps2_spu2_mix_dry(const ps2::iop::spu2::MixRun *r);
+std::uint32_t ps2_spu2_mix_wet(const ps2::iop::spu2::MixRun *r);
+std::uint32_t ps2_spu2_mix_env(const ps2::iop::spu2::MixRun *r);
+void ps2_spu2_split16(const float *pairs, std::int16_t *left, std::int16_t *right, unsigned count);
+void ps2_spu2_to16(const float *in, std::int16_t *out, unsigned pairs);
+// (a block of a voice's samples decoded: its 7 data words into 28 samples; coef: the filter's two factors and the
+// shift's scale; state: the last sample and the one before, in and out)
+void ps2_spu2_decode(const std::uint16_t *words, std::int16_t *out, const float *coef, std::int16_t *state);
+void ps2_spu2_out(const float *sum0, const float *sum1, const float *master, std::int16_t *out, std::int16_t *ring_left, std::int16_t *ring_right,
+                  unsigned count);
+#endif
+}
+
+namespace ps2::iop::spu2 {
 
 namespace {
 
 constexpr std::uint32_t kRamWords = 1u << 20;
 constexpr std::uint32_t kRamMask = kRamWords - 1;
 constexpr std::uint64_t kCyclesPerSample = 768;
-constexpr unsigned kBatch = 32;
+// The samples the chip works out at a time. PS2_SPU2_BATCH=64 (the Wii) has half the calls and looks at the interrupt
+// address half as often.
+#ifndef PS2_SPU2_BATCH
+#define PS2_SPU2_BATCH 32
+#endif
+constexpr unsigned kBatch = PS2_SPU2_BATCH;
 constexpr unsigned kInputFrames = 512;
 constexpr std::uint32_t kInputBase[2] = {0x2000u, 0x2400u};
 constexpr unsigned kSpuLine = 9;
@@ -61,6 +98,17 @@ struct Envelope {
         if (exponential && decrease) delta = (delta * level) >> 15;
         level = std::clamp(level + delta, 0, 0x7FFF);
     }
+    // n steps: in one go where none of them comes due.
+    void steps(int n, int rate, bool decrease, bool exponential) {
+        const int shift = rate >> 2;
+        int cycles = 1 << std::max(0, shift - 11);
+        if (exponential && !decrease && level > 0x6000) cycles *= 4;
+        if (counter + n < cycles) {
+            counter += n;
+            return;
+        }
+        for (; n; --n) step(rate, decrease, exponential);
+    }
 };
 
 inline void state_swap(Envelope &v) { ps2::state::swap_fields(v.counter, v.level); }
@@ -76,7 +124,7 @@ struct Voice {
     std::int32_t s1 = 0, s2 = 0;
     std::uint32_t position = 0;
 };
-inline void state_swap(Voice &v) { ps2::state::swap_fields(v.voll, v.volr, v.pitch, v.adsr1, v.adsr2, v.vol, v.ssa, v.lsax, v.next, v.block, v.phase, v.env, v.buffer, v.s1, v.s2, v.position); }
+[[maybe_unused]] inline void state_swap(Voice &v) { ps2::state::swap_fields(v.voll, v.volr, v.pitch, v.adsr1, v.adsr2, v.vol, v.ssa, v.lsax, v.next, v.block, v.phase, v.env, v.buffer, v.s1, v.s2, v.position); }
 
 struct Transfer {
     std::uint32_t madr = 0, bytes = 0;
@@ -109,6 +157,13 @@ std::uint16_t g_spdif_out = 0, g_spdif_mode = 0, g_spdif_media = 0;
 std::function<void(const std::int16_t *, std::size_t)> g_sink;
 std::uint64_t g_next_tick = 0;
 bool g_reverb_off = false;  // PS2_SPU2_REVERB=0 leaves the reverb out (to compare with the sound from before it existed)
+// Whether anything takes the sound: a sink (a sound device), a file it is written to, or PS2_SPU2_MIX=1. Where nothing
+// does (a headless check, a Wii run without sound), the voices still run as the game can see
+// them (their place in the samples, their envelopes, their ends and interrupts, the sound that comes in by DMA), but
+// no sample is interpolated, scaled, summed, sent through the reverb or mixed: the capture areas of the sound memory
+// get silence and the reverb's area is left alone.
+bool g_heard = true;
+bool g_float = false;  // what is heard is worked out in floats (the float path, below)
 bool g_tick_pending = false;
 std::uint64_t g_first_tick = 0, g_last_tick = 0;
 
@@ -250,6 +305,10 @@ void check_irq(std::uint32_t address, std::uint32_t words) {
     }
 }
 
+// The block just played makes way for the one after it (the two do not overlap, and the size is known: copied in
+// place, where a call of memmove was as long as the copy itself, some nine hundred times a frame).
+[[gnu::always_inline]] inline void block_down(Voice &v) { __builtin_memcpy(v.buffer, v.buffer + 28, 28 * sizeof(std::int16_t)); }
+
 // samples = false reads only the block's header (its flags and where the next block is), for a voice whose envelope has stopped:
 // its samples are never heard, and a key on decodes the voice afresh.
 void decode_block(Voice &v, std::int16_t *out, bool samples = true) {
@@ -259,7 +318,20 @@ void decode_block(Voice &v, std::int16_t *out, bool samples = true) {
     const std::uint16_t header = ram[at];
     const int shift = header & 0xF, filter = std::min((header >> 4) & 0xF, 4);
     const unsigned flags = header >> 8;
-    if (samples) {
+#if defined(__wii__)
+    // (the float path's: a sample is a table's float, two multiply-and-adds and a store that clamps, where the whole
+    // numbers below take two multiplications of five cycles each; wii/iop/spu2_mix_wii.S)
+    if (samples && g_heard && g_float && at + 8 <= kRamMask) {
+        static const float kFactor[5][2] = {{0.0f, 0.0f}, {60.0f / 64.0f, 0.0f}, {115.0f / 64.0f, -52.0f / 64.0f}, {98.0f / 64.0f, -55.0f / 64.0f}, {122.0f / 64.0f, -60.0f / 64.0f}};
+        const float coef[3] = {kFactor[filter][0], kFactor[filter][1], 1.0f / static_cast<float>(1u << shift)};
+        std::int16_t state[2] = {static_cast<std::int16_t>(v.s1), static_cast<std::int16_t>(v.s2)};
+        ps2_spu2_decode(&g_ram[at + 1], out, coef, state);
+        v.s1 = state[0];
+        v.s2 = state[1];
+    } else
+#endif
+    // (nothing takes the sound: only where the block lies, its flags and the next one's place, which the game can see)
+    if (samples && g_heard) {
         // the history in locals, so the 28 dependent steps do not go through memory
         const int f0 = kFilter[filter][0], f1 = kFilter[filter][1];
         std::int32_t s1 = v.s1, s2 = v.s2;
@@ -344,6 +416,24 @@ inline void step_envelope(Phase &phase, Envelope &e, std::uint16_t adsr1, const 
         break;
     default:
         break;
+    }
+}
+
+// (comparisons, the commonest phase first, not a switch: this runs for every sample of every voice, and a switch's
+// table of jumps is a branch a translator of this code looks up each time)
+void update_envelope(Voice &v) {
+    Envelope &e = v.env;
+    if (v.phase == kSustain) {
+        e.step((v.adsr2 >> 6) & 0x7F, v.adsr2 & 0x4000u, v.adsr2 & 0x8000u);
+    } else if (v.phase == kRelease) {
+        e.step((v.adsr2 & 0x1F) << 2, true, v.adsr2 & 0x20u);
+        if (e.level <= 0) v.phase = kOff;
+    } else if (v.phase == kDecay) {
+        e.step(((v.adsr1 >> 4) & 0xF) << 2, true, true);
+        if (e.level <= ((v.adsr1 & 0xF) + 1) * 0x800) v.phase = kSustain;
+    } else if (v.phase == kAttack) {
+        e.step((v.adsr1 >> 8) & 0x7F, false, v.adsr1 & 0x8000u);
+        if (e.level >= 0x7FFF) v.phase = kDecay;
     }
 }
 
@@ -497,6 +587,297 @@ void render_voice(Voice &v, unsigned voice, const Routing &route, std::int32_t (
     if (v.key_on) key_on(v);
     if ((v.voll | v.volr) & 0x8000u) render_voice_batch<true>(v, 1u << voice, route, dry, wet, raw, noise);
     else render_voice_batch<false>(v, 1u << voice, route, dry, wet, raw, noise);
+}
+
+// A voice while nothing takes the sound: its place, its envelope, its volume sweeps, its ends and interrupts move as they would,
+// and that is all. A held note (most of a game's voices most of the time) takes the samples up to the block's end in one go.
+// The sample that leaves the block, and the other phases, go one by one.
+void run_voice_unheard(Voice &v) {
+    if (v.key_on) key_on(v);
+    const std::uint32_t step = std::min<std::uint32_t>(v.pitch, 0x3FFFu);
+    const bool sweep_l = v.voll & 0x8000u, sweep_r = v.volr & 0x8000u;
+    std::uint32_t position = v.position;
+    const auto next_blocks = [&] {
+        while ((position >> 12) >= 28) {
+            position -= 28u << 12;
+            if (block_end(v)[0]) {
+                v.end = true;
+                if (v.phase != kOff && !((g_ram[v.block[0] & kRamMask] >> 8) & 2u)) {
+                    v.phase = kRelease;
+                    v.env.level = 0;
+                }
+            }
+            v.block[0] = v.block[1];
+            block_end(v)[0] = block_end(v)[1];
+            v.position = position;
+            check_irq(v.block[0], 8);
+            decode_block(v, v.buffer + 28, false);
+        }
+    };
+    unsigned done = 0;
+    for (unsigned n = 0; n < kBatch && v.phase != kOff;) {
+        std::uint32_t quiet = 0;
+        if (v.phase == kSustain) {
+            quiet = kBatch - n;
+            if (step) quiet = std::min<std::uint32_t>(quiet, ((28u << 12) - 1u - position) / step);
+        }
+        if (quiet) {
+            position += step * quiet;
+            v.env.steps(static_cast<int>(quiet), (v.adsr2 >> 6) & 0x7F, v.adsr2 & 0x4000u, v.adsr2 & 0x8000u);
+            if (sweep_l) v.vol[0].steps(static_cast<int>(quiet), v.voll & 0x7F, v.voll & 0x2000u, v.voll & 0x4000u);
+            if (sweep_r) v.vol[1].steps(static_cast<int>(quiet), v.volr & 0x7F, v.volr & 0x2000u, v.volr & 0x4000u);
+            n += quiet;
+            done = n;
+            continue;
+        }
+        position += step;
+        next_blocks();
+        update_envelope(v);
+        if (sweep_l) (void)volume(v.voll, v.vol[0]);
+        if (sweep_r) (void)volume(v.volr, v.vol[1]);
+        ++n;
+        done = n;
+    }
+    if (v.phase == kOff && done < kBatch) {
+        position += step * (kBatch - done);  // (as render_voice_batch: a stopped voice moves over the rest at once)
+        next_blocks();
+    }
+    v.position = position;
+}
+
+// ---- The float path: the same voices, with what is heard worked out in floats. What the game can see of a voice (its
+// place, its envelope, its ends and interrupts) is the code above's to the bit; a sample differs from the whole
+// numbers' in its last bit at most. It is the Wii's way (a multiplication of whole numbers is five of its cycles, of
+// floats one, and left and right go together in a paired single); PS2_SPU2_FLOAT=1 has it on the other hosts.
+#if !defined(__wii__)
+inline float between(const MixRun &r, std::uint32_t &position) {
+    const std::uint32_t index = position >> 12;
+    const float a = r.buffer[index], b = r.buffer[index + 1];
+    const float sample = a + (b - a) * ps2_spu2_frac[position & 0xFFFu];
+    position += r.step;
+    return sample;
+}
+std::uint32_t ps2_spu2_mix_dry(const MixRun *r) {
+    std::uint32_t position = r->position;
+    for (std::uint32_t i = 0; i < r->count; ++i) {
+        const float s = between(*r, position);
+        r->dry[i * 2] += r->volumes[0] * s;
+        r->dry[i * 2 + 1] += r->volumes[1] * s;
+    }
+    return position;
+}
+std::uint32_t ps2_spu2_mix_wet(const MixRun *r) {
+    std::uint32_t position = r->position;
+    for (std::uint32_t i = 0; i < r->count; ++i) {
+        const float s = between(*r, position);
+        r->dry[i * 2] += r->volumes[0] * s;
+        r->dry[i * 2 + 1] += r->volumes[1] * s;
+        r->wet[i * 2] += r->volumes[2] * s;
+        r->wet[i * 2 + 1] += r->volumes[3] * s;
+    }
+    return position;
+}
+std::uint32_t ps2_spu2_mix_env(const MixRun *r) {
+    std::uint32_t position = r->position;
+    for (std::uint32_t i = 0; i < r->count; ++i) {
+        const float s = between(*r, position) * (static_cast<float>(r->env[i]) * (1.0f / 32768.0f));
+        r->raw[i] = s;
+        r->dry[i * 2] += r->volumes[0] * s;
+        r->dry[i * 2 + 1] += r->volumes[1] * s;
+        r->wet[i * 2] += r->volumes[2] * s;
+        r->wet[i * 2 + 1] += r->volumes[3] * s;
+    }
+    return position;
+}
+inline std::int16_t whole16(float v) { return static_cast<std::int16_t>(std::clamp(v, -32768.0f, 32767.0f)); }
+void ps2_spu2_split16(const float *pairs, std::int16_t *left, std::int16_t *right, unsigned count) {
+    for (unsigned i = 0; i < count; ++i) {
+        left[i] = whole16(pairs[i * 2]);
+        right[i] = whole16(pairs[i * 2 + 1]);
+    }
+}
+void ps2_spu2_to16(const float *in, std::int16_t *out, unsigned pairs) {
+    for (unsigned i = 0; i < pairs * 2; ++i) out[i] = whole16(in[i]);
+}
+void ps2_spu2_out(const float *sum0, const float *sum1, const float *master, std::int16_t *out, std::int16_t *ring_left, std::int16_t *ring_right,
+                  unsigned count) {
+    for (unsigned i = 0; i < count; ++i) {
+        const float l = sum0[i * 2] * master[0], r = sum0[i * 2 + 1] * master[1];
+        ring_left[i] = whole16(l);
+        ring_right[i] = whole16(r);
+        out[i * 2] = whole16(sum1[i * 2] * master[2] + l);
+        out[i * 2 + 1] = whole16(sum1[i * 2 + 1] * master[3] + r);
+    }
+}
+#endif
+
+constexpr float kOfOne = 1.0f / 32768.0f;
+
+// How many of a voice's next envelope steps only count: the level stays, and the phase with it (update_envelope,
+// Envelope::step). 0 where the next step comes due or the phase is about to change.
+inline std::uint32_t quiet_steps(const Voice &v) {
+    const std::int32_t level = v.env.level;
+    int rate;
+    bool decrease, exponential;
+    if (v.phase == kSustain) {
+        rate = (v.adsr2 >> 6) & 0x7F;
+        decrease = v.adsr2 & 0x4000u;
+        exponential = v.adsr2 & 0x8000u;
+    } else if (v.phase == kRelease) {
+        if (level <= 0) return 0;
+        rate = (v.adsr2 & 0x1F) << 2;
+        decrease = true;
+        exponential = v.adsr2 & 0x20u;
+    } else if (v.phase == kDecay) {
+        if (level <= ((v.adsr1 & 0xF) + 1) * 0x800) return 0;
+        rate = ((v.adsr1 >> 4) & 0xF) << 2;
+        decrease = true;
+        exponential = true;
+    } else {
+        if (level >= 0x7FFF) return 0;
+        rate = (v.adsr1 >> 8) & 0x7F;
+        decrease = false;
+        exponential = v.adsr1 & 0x8000u;
+    }
+    int cycles = 1 << std::max(0, (rate >> 2) - 11);
+    if (exponential && !decrease && level > 0x6000) cycles *= 4;
+    const int quiet = cycles - 1 - v.env.counter;
+    return quiet > 0 ? static_cast<std::uint32_t>(quiet) : 0u;
+}
+
+void render_voice_float(Voice &v, unsigned voice, const Routing &route, float (*dry)[2], float (*wet)[2], float *raw) {
+    if (v.key_on) key_on(v);
+    const std::uint32_t bit = 1u << voice;
+    const std::uint32_t step = std::min<std::uint32_t>(v.pitch, 0x3FFFu);
+    const bool sweep_l = v.voll & 0x8000u, sweep_r = v.volr & 0x8000u;
+    const std::int32_t fixed_l = static_cast<std::int16_t>(v.voll << 1), fixed_r = static_cast<std::int16_t>(v.volr << 1);
+    const bool dry_l = (route.dry[0] & bit) != 0, dry_r = (route.dry[1] & bit) != 0, wet_l = (route.wet[0] & bit) != 0, wet_r = (route.wet[1] & bit) != 0;
+    const bool any_wet = wet_l || wet_r;
+    std::uint32_t position = v.position;
+    const auto next_blocks = [&] {
+        while ((position >> 12) >= 28) {
+            position -= 28u << 12;
+            const bool stopped = v.phase == kOff;
+            if (!stopped) block_down(v);
+            if (block_end(v)[0]) {
+                v.end = true;
+                if (!stopped && !((g_ram[v.block[0] & kRamMask] >> 8) & 2u)) {
+                    v.phase = kRelease;
+                    v.env.level = 0;
+                }
+            }
+            v.block[0] = v.block[1];
+            block_end(v)[0] = block_end(v)[1];
+            v.position = position;
+            check_irq(v.block[0], 8);
+            decode_block(v, v.buffer + 28, !stopped);
+        }
+    };
+    MixRun r;
+    r.buffer = v.buffer;
+    r.step = step;
+    float volume_l = 0.0f, volume_r = 0.0f;
+    bool volumes_known = false;
+    float scratch[kBatch];
+    std::int16_t env[kBatch + 1];
+    for (unsigned n = 0; n < kBatch;) {
+        if (v.phase == kOff) {
+            // (the reader of a stopped voice goes on through its blocks: render_voice_batch)
+            position += step * (kBatch - n);
+            next_blocks();
+            break;
+        }
+        // The samples that stay in the block go in one loop: with one level where the envelope holds (a held note, most
+        // voices most of the time), with a level each where it moves. The sample that leaves the block goes alone.
+        const std::uint32_t in_block = step ? ((28u << 12) - 1u - position) / step : kBatch;
+        const std::uint32_t run = std::min<std::uint32_t>(kBatch - n, in_block);
+        if (run && !sweep_l && !sweep_r) {
+            if (!volumes_known) {
+                volume_l = static_cast<float>(fixed_l) * kOfOne;
+                volume_r = static_cast<float>(fixed_r) * kOfOne;
+                volumes_known = true;
+            }
+            r.position = position;
+            r.dry = dry[n];
+            r.wet = wet[n];
+            int cycles = 1;
+            bool settled = false;
+            std::uint32_t hold = 0;
+            if (!raw) {
+                if (v.phase == kSustain) {
+                    // (an envelope whose step leaves the level where it is, at its top or at nothing: its steps come due
+                    // and change nothing but its counter; see Envelope::step)
+                    const int rate = (v.adsr2 >> 6) & 0x7F, shift = rate >> 2;
+                    const bool decrease = v.adsr2 & 0x4000u, exponential = v.adsr2 & 0x8000u;
+                    cycles = 1 << std::max(0, shift - 11);
+                    if (exponential && !decrease && v.env.level > 0x6000) cycles *= 4;
+                    int delta = (decrease ? -8 + (rate & 3) : 7 - (rate & 3)) << std::max(0, 11 - shift);
+                    if (exponential && decrease) delta = (delta * v.env.level) >> 15;
+                    settled = std::clamp(v.env.level + delta, 0, 0x7FFF) == v.env.level;
+                }
+                // (and in any phase the level holds until the envelope's next step comes due)
+                hold = settled ? run : std::min(run, quiet_steps(v));
+            }
+            if (hold == run || hold >= 8) {
+                const float level = static_cast<float>(v.env.level) * kOfOne;
+                const float l = volume_l * level, right = volume_r * level;
+                r.count = hold;
+                r.volumes[0] = dry_l ? l : 0.0f;
+                r.volumes[1] = dry_r ? right : 0.0f;
+                if (any_wet) {
+                    r.volumes[2] = wet_l ? l : 0.0f;
+                    r.volumes[3] = wet_r ? right : 0.0f;
+                    position = ps2_spu2_mix_wet(&r);
+                } else {
+                    position = ps2_spu2_mix_dry(&r);
+                }
+                if (settled) v.env.counter = static_cast<int>((static_cast<std::uint32_t>(v.env.counter) + hold) % static_cast<std::uint32_t>(cycles));
+                else v.env.counter += static_cast<int>(hold);
+                n += hold;
+            } else {
+                std::uint32_t count = 0;
+                while (count < run) {
+                    if (std::uint32_t quiet = quiet_steps(v)) {
+                        quiet = std::min(quiet, run - count);
+                        const auto level = static_cast<std::int16_t>(v.env.level);
+                        for (std::uint32_t i = 0; i < quiet; ++i) env[count + i] = level;
+                        v.env.counter += static_cast<int>(quiet);
+                        count += quiet;
+                        continue;
+                    }
+                    update_envelope(v);
+                    env[count++] = static_cast<std::int16_t>(v.env.level);
+                    if (v.phase == kOff) break;
+                }
+                r.count = count;
+                r.env = env;
+                r.raw = raw ? raw + n : scratch;
+                r.volumes[0] = dry_l ? volume_l : 0.0f;
+                r.volumes[1] = dry_r ? volume_r : 0.0f;
+                r.volumes[2] = wet_l ? volume_l : 0.0f;
+                r.volumes[3] = wet_r ? volume_r : 0.0f;
+                position = ps2_spu2_mix_env(&r);
+                n += count;
+            }
+            continue;
+        }
+        const std::uint32_t index = position >> 12, frac = position & 0xFFFu;
+        const std::int32_t sample = (v.buffer[index] * static_cast<std::int32_t>(0x1000 - frac) + v.buffer[index + 1] * static_cast<std::int32_t>(frac)) >> 12;
+        position += step;
+        next_blocks();
+        update_envelope(v);
+        const std::int32_t out = sample * v.env.level >> 15;
+        if (raw) raw[n] = static_cast<float>(out);
+        // the volume sweeps step once per sample whatever the voice is sent to
+        const float l = static_cast<float>(out * (sweep_l ? volume(v.voll, v.vol[0]) : fixed_l) >> 15);
+        const float right = static_cast<float>(out * (sweep_r ? volume(v.volr, v.vol[1]) : fixed_r) >> 15);
+        if (dry_l) dry[n][0] += l;
+        if (dry_r) dry[n][1] += right;
+        if (wet_l) wet[n][0] += l;
+        if (wet_r) wet[n][1] += right;
+        ++n;
+    }
+    v.position = position;
 }
 
 void feed_input(int core) {
@@ -669,6 +1050,166 @@ void write_rings(int core, const std::int16_t (*rings)[kBatch]) {
     }
 }
 
+// The float path's reverb: run_reverb's sums in floats, on a ring of its own (the sound memory's reverb area, which
+// no game reads, is left as it is). A product is one of the console's cycles here and five in whole numbers, and
+// nothing is clamped on the way (the sound is, once, where it leaves).
+struct FloatReverb {
+    std::vector<float> ring;
+    std::uint32_t start = ~0u, size = 0;
+    float last[2] = {};
+    // (the cells' places from a step's own, for the address registers they were worked out from)
+    std::uint16_t regs[44] = {};
+    std::uint32_t offset[8 + 22] = {};
+    bool known = false;
+};
+FloatReverb g_float_reverb[2];
+
+// The steps of one batch: `wrap` where a cell passes the ring's end within it (one batch in some twenty).
+template <bool wrap>
+[[gnu::always_inline]] inline void reverb_steps(float *ring, std::uint32_t size, const std::uint32_t *base, const float *vol, const float (*in)[2], float (*sum)[2],
+                                                float (&last)[2], float echo_l, float echo_r) {
+    enum { kBeforeSameL, kBeforeSameR, kBeforeDiffL, kBeforeDiffR, kBack1L, kBack1R, kBack2L, kBack2R, kFirst };
+    for (unsigned t = 0; t < kBatch / 2; ++t) {
+        const auto cell = [&](unsigned i) __attribute__((always_inline)) -> float & {
+            std::uint32_t at = base[i] + t;
+            if (wrap && at >= size) at -= size;
+            return ring[at];
+        };
+        const float in_l = (in[t * 2][0] + in[t * 2 + 1][0]) * vol[kVolInL], in_r = (in[t * 2][1] + in[t * 2 + 1][1]) * vol[kVolInR];
+        const auto reflect = [&](float input, unsigned source, unsigned target, unsigned before_at) __attribute__((always_inline)) {
+            const float before = cell(before_at);
+            cell(kFirst + target) = (input + cell(kFirst + source) * vol[kVolWall] - before) * vol[kVolIir] + before;
+        };
+        reflect(in_l, kSameLSrc, kSameLDst, kBeforeSameL);
+        reflect(in_r, kSameRSrc, kSameRDst, kBeforeSameR);
+        reflect(in_l, kDiffRSrc, kDiffLDst, kBeforeDiffL);
+        reflect(in_r, kDiffLSrc, kDiffRDst, kBeforeDiffR);
+        const auto side = [&](unsigned c1, unsigned c2, unsigned c3, unsigned c4, unsigned apf1, unsigned apf2, unsigned back1, unsigned back2) __attribute__((always_inline)) {
+            float o = cell(kFirst + c1) * vol[kVolComb1] + cell(kFirst + c2) * vol[kVolComb2] + cell(kFirst + c3) * vol[kVolComb3] + cell(kFirst + c4) * vol[kVolComb4];
+            const float d1 = cell(back1);
+            o -= d1 * vol[kVolApf1];
+            cell(kFirst + apf1) = o;
+            o = o * vol[kVolApf1] + d1;
+            const float d2 = cell(back2);
+            o -= d2 * vol[kVolApf2];
+            cell(kFirst + apf2) = o;
+            return o * vol[kVolApf2] + d2;
+        };
+        const float left = side(kComb1L, kComb2L, kComb3L, kComb4L, kApf1LDst, kApf2LDst, kBack1L, kBack2L);
+        const float right = side(kComb1R, kComb2R, kComb3R, kComb4R, kApf1RDst, kApf2RDst, kBack1R, kBack2R);
+        // two output samples for one step: halfway from the last step's result, then the new one
+        sum[t * 2][0] += (last[0] + left) * (0.5f * echo_l);
+        sum[t * 2][1] += (last[1] + right) * (0.5f * echo_r);
+        sum[t * 2 + 1][0] += left * echo_l;
+        sum[t * 2 + 1][1] += right * echo_r;
+        last[0] = left;
+        last[1] = right;
+    }
+}
+
+// The echo of the batch's wet side `in`, times the core's echo volumes, added to `sum`.
+void run_reverb_float(int core, std::uint64_t step_base, const float (*in)[2], float (*sum)[2]) {
+    Core &k = g_cores[core];
+    FloatReverb &f = g_float_reverb[core];
+    const auto reg32 = [&k](std::uint32_t off) { return static_cast<std::uint32_t>(k.regs[off >> 1]) << 16 | k.regs[(off + 2) >> 1]; };
+    const std::uint32_t start = reg32(0x2E0) & kRamMask, end = ((static_cast<std::uint32_t>(k.regs[0x33C >> 1]) << 16) | 0xFFFFu) & kRamMask;
+    const std::uint32_t size = end >= start ? end - start + 1u : 0u;
+    if (size < 64) return;
+    if (f.start != start || f.size != size) {
+        f.ring.assign(size, 0.0f);
+        f.start = start;
+        f.size = size;
+        f.last[0] = f.last[1] = 0.0f;
+        f.known = false;
+    }
+    // where each cell of a step lies from the step's own place: 8 that are a cell of the 22 less something, then the
+    // 22. (Worked out when the registers change: thirty cells are ninety remainders, forty of the console's cycles
+    // each, and a batch comes twenty-five times a frame.)
+    if (!f.known || std::memcmp(f.regs, &k.regs[kRevAddress >> 1], sizeof f.regs) != 0) {
+        std::memcpy(f.regs, &k.regs[kRevAddress >> 1], sizeof f.regs);
+        const auto address = [&](unsigned i) { return reg32(kRevAddress + i * 4) % size; };
+        const auto place = [&](std::uint32_t offset, std::uint32_t less) { return (offset + size - less % size) % size; };
+        f.offset[0] = place(address(kSameLDst), 1);
+        f.offset[1] = place(address(kSameRDst), 1);
+        f.offset[2] = place(address(kDiffLDst), 1);
+        f.offset[3] = place(address(kDiffRDst), 1);
+        f.offset[4] = place(address(kApf1LDst), address(kApf1Size));
+        f.offset[5] = place(address(kApf1RDst), address(kApf1Size));
+        f.offset[6] = place(address(kApf2LDst), address(kApf2Size));
+        f.offset[7] = place(address(kApf2RDst), address(kApf2Size));
+        for (unsigned i = 0; i < 22; ++i) f.offset[8 + i] = place(address(i), 0);
+        f.known = true;
+    }
+    const std::uint32_t at = static_cast<std::uint32_t>(step_base % size);
+    std::uint32_t base[8 + 22];
+    bool wrap = false;
+    for (unsigned i = 0; i < 8 + 22; ++i) {
+        std::uint32_t b = at + f.offset[i];
+        if (b >= size) b -= size;
+        base[i] = b;
+        wrap = wrap || b + kBatch / 2 > size;
+    }
+    float vol[10];
+    for (unsigned i = 0; i < 10; ++i) vol[i] = static_cast<float>(static_cast<std::int16_t>(k.regs[(kRevVolume >> 1) + i])) * kOfOne;
+    // (the two samples of a step are averaged: half of each input volume)
+    vol[kVolInL] *= 0.5f;
+    vol[kVolInR] *= 0.5f;
+    const float echo_l = static_cast<float>(master(k.evol[0])) * kOfOne, echo_r = static_cast<float>(master(k.evol[1])) * kOfOne;
+    if (wrap) reverb_steps<true>(f.ring.data(), size, base, vol, in, sum, f.last, echo_l, echo_r);
+    else reverb_steps<false>(f.ring.data(), size, base, vol, in, sum, f.last, echo_l, echo_r);
+}
+
+// A batch by the float path: the voices into sums of floats, then what tick() does with them.
+void mix_float(std::int16_t *out, std::int16_t (*rings)[8][kBatch]) {
+    alignas(8) float sum[2][kBatch][2] = {}, wet[2][kBatch][2] = {};
+    alignas(8) float raw[2][kBatch];
+    for (int c = 0; c < 2; ++c) {
+        Core &k = g_cores[c];
+        const Routing route = routing(k);
+        std::int16_t noise[kBatch];
+        run_noise(k, noise);
+        const std::uint32_t non = k.regs[0x184 >> 1] | static_cast<std::uint32_t>(k.regs[0x186 >> 1] & 0xFFu) << 16;
+        for (int i = 0; i < 24; ++i) {
+            Voice &v = k.voices[i];
+            if (!v.key_on && v.phase == kOff && v.pitch == 0) continue;
+            if ((non >> i) & 1u) {  // a voice of noise, seldom one: the exact way, its sums added to these
+                std::int32_t whole[kBatch][2] = {}, echo[kBatch][2] = {};
+                render_voice(v, static_cast<unsigned>(i), route, whole, echo, i == 1 ? rings[c][2] : i == 3 ? rings[c][3] : nullptr, noise);
+                for (unsigned n = 0; n < kBatch; ++n)
+                    for (int side = 0; side < 2; ++side) {
+                        sum[c][n][side] += static_cast<float>(whole[n][side]);
+                        wet[c][n][side] += static_cast<float>(echo[n][side]);
+                    }
+                continue;
+            }
+            // (voices 1 and 3: their samples go into the sound memory, where the game can read them)
+            float *const mine = i == 1 ? raw[0] : i == 3 ? raw[1] : nullptr;
+            if (mine) std::memset(mine, 0, sizeof raw[0]);
+            render_voice_float(v, static_cast<unsigned>(i), route, sum[c], wet[c], mine);
+            if (mine) ps2_spu2_to16(mine, rings[c][i == 1 ? 2 : 3], kBatch / 2);
+        }
+        ps2_spu2_split16(sum[c][0], rings[c][4], rings[c][5], kBatch);
+        if (k.input_count) {
+            std::int16_t unused[2];
+            for (unsigned n = 0; n < kBatch; ++n) {
+                std::int32_t d[2] = {}, w[2] = {};
+                render_input(c, route, d, w, c ? unused[0] : rings[0][0][n], c ? unused[1] : rings[0][1][n]);
+                sum[c][n][0] += static_cast<float>(d[0]);
+                sum[c][n][1] += static_cast<float>(d[1]);
+                wet[c][n][0] += static_cast<float>(w[0]);
+                wet[c][n][1] += static_cast<float>(w[1]);
+            }
+        }
+        if (route.reverb) {
+            ps2_spu2_split16(wet[c][0], rings[c][6], rings[c][7], kBatch);
+            run_reverb_float(c, g_next_tick / (2 * kCyclesPerSample), wet[c], sum[c]);
+        }
+    }
+    const float masters[4] = {static_cast<float>(master(g_cores[0].mvol[0])) * kOfOne, static_cast<float>(master(g_cores[0].mvol[1])) * kOfOne,
+                              static_cast<float>(master(g_cores[1].mvol[0])) * kOfOne, static_cast<float>(master(g_cores[1].mvol[1])) * kOfOne};
+    ps2_spu2_out(sum[0][0], sum[1][0], masters, out, rings[1][0], rings[1][1], kBatch);
+}
+
 // The sound summary's view of the cores, refreshed every 256 batches (about 0.17 s of sound): what is playing and where it goes.
 void publish_live() {
     constexpr auto kRelaxed = std::memory_order_relaxed;
@@ -722,8 +1263,50 @@ void note_batch(const std::int32_t (&peak_pre)[2], std::int32_t peak_out) {
 void tick() {
     const cost::Timer time_it(cost::kSpuTick);
     std::int16_t out[kBatch * 2];
-    std::int32_t sum[2][kBatch][2] = {}, wet[2][kBatch][2] = {}, echo[2][kBatch][2] = {};
     std::int16_t rings[2][8][kBatch] = {};
+    const auto finish = [&] {
+        write_rings(0, rings[0]);
+        write_rings(1, rings[1]);
+        if (!g_first_tick) g_first_tick = kernel::now();
+        g_last_tick = kernel::now();
+        g_chip_wav.write(out, kBatch);
+        g_out_wav.write(out, kBatch);
+        if (g_sink) g_sink(out, kBatch);
+        feed_input(0);
+        feed_input(1);
+        g_next_tick += kBatch * kCyclesPerSample;
+        kernel::schedule(g_next_tick, kernel::Job{kernel::kJobSpuTick});
+    };
+    if (!g_heard) {
+        std::memset(out, 0, sizeof out);
+        for (int c = 0; c < 2; ++c) {
+            Core &k = g_cores[c];
+            const Routing route = routing(k);
+            std::int16_t noise[kBatch];
+            run_noise(k, noise);
+            for (Voice &v : k.voices)
+                if (v.key_on || v.phase != kOff || v.pitch) run_voice_unheard(v);
+            std::int32_t dry[2] = {}, wet[2] = {};
+            std::int16_t unused[2];
+            for (unsigned n = 0; n < kBatch; ++n) render_input(c, route, dry, wet, c ? unused[0] : rings[0][0][n], c ? unused[1] : rings[0][1][n]);
+        }
+        static constexpr std::int32_t kSilent[2] = {};
+        note_batch(kSilent, 0);
+        finish();
+        return;
+    }
+    if (g_float) {
+        mix_float(out, rings);
+        std::int32_t pre[2] = {}, loudest = 0;  // for the problem report, as below
+        for (unsigned n = 0; n < kBatch; ++n) {
+            for (int c = 0; c < 2; ++c) pre[c] = std::max({pre[c], std::abs(static_cast<std::int32_t>(rings[c][4][n])), std::abs(static_cast<std::int32_t>(rings[c][5][n]))});
+            loudest = std::max({loudest, std::abs(static_cast<std::int32_t>(out[n * 2])), std::abs(static_cast<std::int32_t>(out[n * 2 + 1]))});
+        }
+        note_batch(pre, loudest);
+        finish();
+        return;
+    }
+    std::int32_t sum[2][kBatch][2] = {}, wet[2][kBatch][2] = {}, echo[2][kBatch][2] = {};
     static std::int32_t last_echo[2][2] = {};
     static const bool count = std::getenv("PS2_SPU2_COUNT") != nullptr;
     static std::uint64_t ticks = 0, active = 0, phases[5] = {};
@@ -778,20 +1361,10 @@ void tick() {
         peak_out = std::max({peak_out, std::abs(static_cast<std::int32_t>(out[n * 2])), std::abs(static_cast<std::int32_t>(out[n * 2 + 1]))});
     }
     note_batch(peak_pre, peak_out);
-    write_rings(0, rings[0]);
-    write_rings(1, rings[1]);
     if (count && ++ticks % 15000 == 0)
         std::fprintf(stderr, "[spu2] %.1f voices per batch (attack %.1f decay %.1f sustain %.1f release %.1f)\n", static_cast<double>(active) / ticks,
                      static_cast<double>(phases[1]) / ticks, static_cast<double>(phases[2]) / ticks, static_cast<double>(phases[3]) / ticks, static_cast<double>(phases[4]) / ticks);
-    if (!g_first_tick) g_first_tick = kernel::now();
-    g_last_tick = kernel::now();
-    g_chip_wav.write(out, kBatch);
-    g_out_wav.write(out, kBatch);
-    if (g_sink) g_sink(out, kBatch);
-    feed_input(0);
-    feed_input(1);
-    g_next_tick += kBatch * kCyclesPerSample;
-    kernel::schedule(g_next_tick, kernel::Job{kernel::kJobSpuTick});
+    finish();
 }
 
 void keep_ticking() {
@@ -1074,10 +1647,19 @@ void reset() {
 #if defined(PS2WII_WII)
     ps2wii_trace_stage("iop_spu2_summary_cleared");
 #endif
+    for (unsigned i = 0; i < 4096; ++i) ps2_spu2_frac[i] = static_cast<float>(i) * (1.0f / 4096.0f);
+    for (int i = 0; i < 16; ++i) ps2_spu2_nibble[i] = static_cast<float>(static_cast<std::int16_t>(i << 12));
+#if defined(__wii__)
+    g_float = os::env("PS2_SPU2_FLOAT") != "0";
+#else
+    g_float = os::env("PS2_SPU2_FLOAT") == "1";
+#endif
     const std::string chip = os::env("PS2_DUMP_AUDIO"), out = os::env("PS2_AUDIO_DUMP");
     if (!chip.empty() && g_chip_wav.open(chip)) std::fprintf(stderr, "[spu2] writing the sound chip's output to %s\n", chip.c_str());
     // the sink is set before the machine resets (host/window.cpp opens the sound device first)
-    if (!out.empty() && out != chip && !g_sink && g_out_wav.open(out)) std::fprintf(stderr, "[spu2] writing the sound to %s (no sound device)\n", out.c_str());
+    const bool to_file = !out.empty() && out != chip && !g_sink && g_out_wav.open(out);
+    if (to_file) std::fprintf(stderr, "[spu2] writing the sound to %s (no sound device)\n", out.c_str());
+    g_heard = g_sink || !chip.empty() || to_file || os::env("PS2_SPU2_MIX") == "1";
 #if defined(PS2WII_WII)
     ps2wii_trace_stage("iop_spu2_reset_done");
 #endif
@@ -1180,7 +1762,10 @@ void dma_stop(int core) {
     stamp(g_totals.last_stop[core]);
 }
 
-void set_sink(std::function<void(const std::int16_t *, std::size_t)> sink) { g_sink = std::move(sink); }
+void set_sink(std::function<void(const std::int16_t *, std::size_t)> sink) {
+    g_sink = std::move(sink);
+    if (g_sink) g_heard = true;
+}
 
 void dump_voices() {
     for (int c = 0; c < 2; ++c) {
