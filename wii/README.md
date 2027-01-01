@@ -110,6 +110,23 @@ register vector programs written by hand, read display lists where the DMA tags 
 
 None of these change what `eerecomp` does without them.
 
+## Byte order
+
+The PS2 is little-endian and the Wii big-endian. Code for the runtime is right on both when it keeps to this:
+
+- The game's memory stays little-endian on every host: main memory, scratchpad, VU code, the GS's, the IOP's, packets and DMA
+  tags. Reads and writes of it go through `ps2::load<T>` and `ps2::store<T>`, `ps2::load128` and `ps2::store128`
+  (`ps2/cpu.hpp`), never through a `memcpy` into a number or a cast pointer. Bytes from a disc or a memory card are copied
+  as they are.
+- Two memories can be in the host's own order: the sound chip's halfwords, and the VUs' data in a build with
+  `PS2_VU_MEM_NATIVE` (`vu_load128`). Only their own accessors touch them.
+- A `Reg128` holds its bytes back to front there. `r.w[0]` is lane 0 on both; the host's vectors are not, so VU code makes
+  them with `vload` and friends.
+- A structure in a save state needs a `state_swap` beside it, or the big-endian build does not compile.
+
+`tests/check_ee.sh` runs one program over all of this on both byte orders and compares memory and pictures; a test that
+builds the game's memory by hand needs the same care.
+
 ## Check the sound without playing
 
 `PS2_AUDIO_HASH=<file>` writes a hash of the sound a line each second, the same on a PC and a Wii for the whole-number
