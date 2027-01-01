@@ -776,16 +776,23 @@ bool save_state(const std::string &path) {
     }
 }
 
+namespace {
+// What follows a state's own bytes, wherever they came from.
+void state_loaded() {
+    program_after_load();
+    // The state's memory may come from a build with other patches (a cave's data words, a table): put the patches that hold
+    // every frame back now, before the first frame runs, not at its end.
+    apply_patches(false);
+    g_resumed = true;
+    std::fprintf(stderr, "[state] loaded frame %llu\n", static_cast<unsigned long long>(g_frames));
+}
+}
+
 bool load_state(const std::uint8_t *data, std::size_t size) {
     try {
         state::Reader r(data, size);
         machine_state(r);
-        program_after_load();
-        // The state's memory may come from a build with other patches (a cave's data words, a table): put the patches that hold
-        // every frame back now, before the first frame runs, not at its end.
-        apply_patches(false);
-        g_resumed = true;
-        std::fprintf(stderr, "[state] loaded frame %llu\n", static_cast<unsigned long long>(g_frames));
+        state_loaded();
         return true;
     } catch (const std::exception &e) {
         std::fprintf(stderr, "[state] cannot load: %s\n", e.what());
@@ -817,8 +824,7 @@ bool load_state(const std::string &path) {
     try {
         FileReader r(file);
         machine_state(r);
-        g_resumed = true;
-        std::fprintf(stderr, "[state] loaded frame %llu\n", static_cast<unsigned long long>(g_frames));
+        state_loaded();
         loaded = true;
     } catch (const std::exception &e) {
         std::fprintf(stderr, "[state] cannot load: %s\n", e.what());

@@ -3,6 +3,7 @@
 // WiiLibs' test of its own format. With a file name as its argument it only saves the machine there, for
 // tests/check_runtime.sh to compare the files of two hosts.
 #include "ps2/cpu.hpp"
+#include "ps2/memory.hpp"
 #include "ps2/state.hpp"
 #include "ps2/system.hpp"
 
@@ -97,6 +98,11 @@ void machine() {
         if (first[i] != second[i] && !differ++) at = i;
     if (differ) std::printf("%zu bytes differ, the first at 0x%zX\n", differ, at);
     check(second.size() == first.size() && !differ, "the same bytes again");
+    // a patch that holds every frame is in place as soon as a state from a build without it is loaded, from a file or from memory
+    ps2::g_options.patches = {ps2::Patch{1, 4, 0x00200000u, 0x12345678u}};
+    check(ps2::load_state(a) && ps2::ld32(0x00200000u) == 0x12345678u, "a file's state gets this build's patches");
+    check(ps2::load_state(first.data(), first.size()) && ps2::ld32(0x00200000u) == 0x12345678u, "so does one in memory");
+    ps2::g_options.patches.clear();
     Bytes other = first;
     other[8] = 0xFF;
     std::ofstream(c, std::ios::binary).write(reinterpret_cast<const char *>(other.data()), static_cast<std::streamsize>(other.size()));
