@@ -47,6 +47,7 @@ int main(int argc, char **argv) {
             ps2::g_options.draw_every = every == "auto" ? 0u : std::max(1u, static_cast<unsigned>(std::strtoul(every.c_str(), nullptr, 10)));
         }
         else if (a == "--memcard") ps2::g_options.memcard_path = next();
+        else if (a == "--misses") ps2::g_options.misses_path = next();  // (the addresses without a translation: wii/tools/explore.py)
         else if (a == "--load-state") load_path = next();
         else if (a == "--trace-syscalls") ps2::g_options.trace_syscalls = true;
         else if (a == "--trace-iop-hle") ps2::g_options.trace_iop_hle = true;

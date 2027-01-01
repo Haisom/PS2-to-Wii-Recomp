@@ -62,7 +62,13 @@ a frame uses in MEM1.
    matter: `--load-state` starts in the middle.
 4. `vurecomp <VU1 folder> generated --vu0-dir <VU0 folder>` translates the recordings. Build again.
 
-Code a game loads after its boot program (overlays, unpacked images) needs translating too. `PS2_CAPTURE_AOT_DIR=<folder>`,
+`wii/tools/explore.py work/assets/game.elf --disc game.iso --work <folder>` does steps 2 to 4 in a loop: it runs the game
+for some frames, collects the addresses it called that the translator had not found, the code it unpacked into memory and the
+vector programs it sent, and translates again until a run needs nothing new. `-- --press 400:start` and the like after it go
+to `ps2check`; run it again on the same folder to go further in.
+
+Code a game loads after its boot program (overlays, unpacked images) needs translating too. Where the loop cannot see it
+all (the image at the end of a run is the one it keeps), `PS2_CAPTURE_AOT_DIR=<folder>`,
 `PS2_CAPTURE_AOT_FRAMES=1200,2400` and `PS2_CAPTURE_AOT_BASES=0x00100000` save main memory from each base (on 16 KB) at those
 frames. `eerecomp --aot <folder>` takes such images: `games/tekken5/generate.sh` does all of this for one game.
 
@@ -116,6 +122,8 @@ it outside Git.
 
 | Tool | What it does |
 |---|---|
+| `explore.py` | translates a game in rounds: runs it, and what was missing goes into the next translation |
+| `windows.py` | keeps the code a game unpacks while it runs, from a memory dump (`explore.py` uses it) |
 | `disc.py`, `mkiso.py` | turn a CD dumped as BIN and CUE into an ISO, list and extract its files; make a small test disc |
 | `wii_package.py` | makes the Homebrew Channel app of a title in a zip (the target `ps2wii_app`): your own build, not to be passed on |
 | `fma_check.py` | lists the fused multiply-adds in PowerPC objects, for code that must give another machine's bits |

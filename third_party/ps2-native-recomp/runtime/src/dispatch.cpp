@@ -16,7 +16,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <deque>
-#if !defined(PS2WII_STATIC_ONLY)
+#if !defined(__wii__)
 #include <fstream>
 #include <set>
 #endif
@@ -38,7 +38,7 @@ std::uint32_t g_origin = 0;
 std::uint32_t g_unit_size = 1;
 std::uint32_t g_unit_shift = 0;  // log2 of g_unit_size, 32 when it is no power of two
 std::uint32_t g_span = 0;        // the bytes from g_origin the units' index covers
-#if !defined(PS2WII_STATIC_ONLY)
+#if !defined(__wii__)
 std::set<std::uint32_t> g_misses;
 std::set<std::string> g_module_misses;
 #endif
@@ -274,7 +274,8 @@ const UnitInfo *unit_for(std::uint32_t pc) {
     return g_index[g_unit_shift < 32u ? off >> g_unit_shift : off / g_unit_size];
 }
 
-#if !defined(PS2WII_STATIC_ONLY)
+// (not on the console: its runner has no file to write them to. wii/tools/explore.py reads them from ps2check.)
+#if !defined(__wii__)
 void record_miss(std::uint32_t pc) {
     if (const Instance *m = instance_for(pc)) {
         char token[96];
@@ -580,7 +581,7 @@ void dispatch(Cpu &c, std::uint32_t, std::uint32_t depth) {
         // Wii builds have no run-time host compiler. Preserve unknown overlays and generated code by executing them in the EE interpreter.
         [[clang::musttail]] return interpret_from(c, pc, depth);
 #else
-#if !defined(PS2WII_STATIC_ONLY)
+#if !defined(__wii__)
         record_miss(pc);
 #endif
         char reason[64];

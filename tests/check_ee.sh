@@ -43,5 +43,11 @@ check() {
 }
 check host ''
 check ppc-be qemu-ppc -DCMAKE_TOOLCHAIN_FILE="$PWD/wii/cmake/powerpc-linux-gnu.cmake"
+# (the loop that finds a program's code by running it, on one that hides two pieces)
+python3 tests/ee/hidden_program.py "$scratch/hidden.elf"
+python3 wii/tools/mkiso.py "$scratch/hidden.iso" "$scratch/hidden.elf" >/dev/null
+python3 wii/tools/explore.py "$scratch/hidden.elf" --disc "$scratch/hidden.iso" --work "$scratch/hidden" --frames 20 \
+    --eerecomp "$scratch/eerecomp" --vurecomp "$scratch/vurecomp" | tail -n 1 | tee "$scratch/hidden.log"
+grep -q '^round 3: ran to the end; 0 new entries' "$scratch/hidden.log"
 python3 tests/ee/check_machine.py "$scratch/run-host" "$scratch/run-ppc-be"
 echo "Passed the main processor's instructions on this machine and on big-endian PowerPC"
