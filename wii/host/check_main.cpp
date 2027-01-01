@@ -3,8 +3,12 @@
 //
 //   ps2check --disc <iso> [--frames N] [--press F:BUTTON]... [--frames-dir DIR --frame-every N] [--memcard FILE]
 //            [--axis F:lx|ly|rx|ry:VALUE[:FRAMES]]... [--patches FILE] [--misses FILE] [--load-state FILE] [--save-state F:FILE] [--trace-syscalls]
+//            [--clock SECONDS]
 //
+// --clock starts the PS2's clock at a time of its own (seconds since 1970) and not the host's, so that two runs leave the same memory.
 // PS2_DUMP=<file> (the runtime's own) writes the memories when the run ends.
+// PS2_PC_SAMPLES=<file> (Linux) writes where the program was at every millisecond of its processor time, as distances from
+// main: tools/explore.py finds the busy units of a translation with it.
 #include "ps2/phase.hpp"
 #include "host/platform_start.hpp"
 #include "host/title.hpp"
@@ -21,9 +25,63 @@
 #include <string>
 #include <vector>
 
+#if defined(__linux__) && (defined(__x86_64__) || defined(__aarch64__))
+#define PS2_PC_SAMPLES 1
+#include <atomic>
+#include <csignal>
+#include <sys/time.h>
+#include <ucontext.h>
+#endif
+
 void register_generated_code();
 void register_generated_vu();
 void register_generated_iop();
+
+int main(int argc, char **argv);
+
+#if defined(PS2_PC_SAMPLES)
+namespace {
+// (the handler only writes into memory that is there already: a signal comes at any place)
+constexpr std::uint32_t kSamples = 1u << 20;
+std::uintptr_t *g_samples = nullptr;
+std::atomic<std::uint32_t> g_sampled{0};
+
+void on_sample(int, siginfo_t *, void *context) {
+    const auto &m = static_cast<const ucontext_t *>(context)->uc_mcontext;
+    const std::uint32_t n = g_sampled.fetch_add(1, std::memory_order_relaxed);
+#if defined(__x86_64__)
+    g_samples[n % kSamples] = static_cast<std::uintptr_t>(m.gregs[REG_RIP]);
+#else
+    g_samples[n % kSamples] = static_cast<std::uintptr_t>(m.pc);
+#endif
+}
+
+void sample_every(long microseconds) {
+    const itimerval every{{0, microseconds}, {0, microseconds}};
+    setitimer(ITIMER_PROF, &every, nullptr);
+}
+
+void samples_start() {
+    static std::vector<std::uintptr_t> room(kSamples);
+    g_samples = room.data();
+    struct sigaction action {};
+    action.sa_sigaction = on_sample;
+    action.sa_flags = SA_SIGINFO | SA_RESTART;
+    sigaction(SIGPROF, &action, nullptr);
+    sample_every(1000);
+}
+
+void samples_write(const char *path) {
+    sample_every(0);
+    std::FILE *const f = std::fopen(path, "w");
+    if (!f) return;
+    const auto base = reinterpret_cast<std::uintptr_t>(&main);
+    for (std::uint32_t i = 0, n = std::min(g_sampled.load(), kSamples); i < n; ++i)
+        std::fprintf(f, "%lld\n", static_cast<long long>(g_samples[i] - base));
+    std::fclose(f);
+}
+}
+#endif
 
 int main(int argc, char **argv) {
     std::string load_path;
@@ -63,6 +121,7 @@ int main(int argc, char **argv) {
         else if (a == "--trace-syscalls") ps2::g_options.trace_syscalls = true;
         else if (a == "--trace-iop-hle") ps2::g_options.trace_iop_hle = true;
         else if (a == "--pal") ps2::g_options.pal = true;
+        else if (a == "--clock") ps2::g_options.rtc_epoch = std::strtoull(next(), nullptr, 10);
         else if (a == "--iop-delay-floor") ps2::g_options.iop_delay_floor = static_cast<std::uint32_t>(std::strtoul(next(), nullptr, 10));
         else if (a == "--save-state") {
             const std::string spec = next();
@@ -103,7 +162,14 @@ int main(int argc, char **argv) {
     const std::uint64_t first_frame = ps2::frame_count();
     ps2::phase::g_on = std::getenv("PS2_PHASES") != nullptr;
     const std::uint64_t ticks_before = ps2::phase::ticks();
+#if defined(PS2_PC_SAMPLES)
+    const char *const samples = std::getenv("PS2_PC_SAMPLES");
+    if (samples) samples_start();
+#endif
     const int result = ps2::run();
+#if defined(PS2_PC_SAMPLES)
+    if (samples) samples_write(samples);
+#endif
     ps2::flush_memcard();
     if (ps2::phase::g_on) {
         // (PS2_PHASES: each phase's thousands of the time stamp's ticks a frame, its share of the run and its calls a frame)

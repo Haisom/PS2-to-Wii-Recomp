@@ -60,6 +60,29 @@ class Windows(unittest.TestCase):
         self.assertEqual(image.stat().st_size, 0x14000)
         self.assertEqual(misses, [f"{image.stem}:100"])
 
+    def test_a_part_of_a_saved_image_is_not_kept(self):
+        # the same module, captured again when the memory below it is empty: its image begins later
+        program = elf((0x100000, 0x1000, 0x1000, 5))
+        self.memory[0x280000:0x290000] = code(5, 0x10000)
+        self.capture(program, 0x280100)
+        (whole,) = self.images.iterdir()
+        self.memory[0x280000:0x284000] = bytes(0x4000)
+        out, misses = self.capture(program, 0x284010)
+        self.assertEqual(out, "")
+        self.assertEqual(list(self.images.iterdir()), [whole])
+        self.assertEqual(misses, [f"{whole.stem}:4010"])
+
+    def test_fold_moves_entries_to_the_larger_image(self):
+        self.images.mkdir()
+        whole, other = code(6, 0x10000), code(7, 0x4000)
+        for name, blob in (("00280000_00000001", whole), ("00284000_00000002", whole[0x4000:]), ("00288000_00000003", other)):
+            (self.images / f"{name}.bin").write_bytes(blob)
+        entries = self.at / "entries.txt"
+        entries.write_text("280000\n00284000_00000002:10\n00280000_00000001:4010\n00288000_00000003:8\n")
+        self.assertEqual(windows.fold(self.images, entries), 1)
+        self.assertEqual(sorted(p.stem for p in self.images.iterdir()), ["00280000_00000001", "00288000_00000003"])
+        self.assertEqual(entries.read_text().split(), ["280000", "00280000_00000001:4010", "00288000_00000003:8"])
+
     def test_the_same_code_with_other_data_is_not_kept_twice(self):
         program = elf((0x100000, 0x1000, 0x1000, 5), (0x200000, 0, 0x10000, 5))
         self.memory[0x200000:0x204000] = code(4, 0x4000)

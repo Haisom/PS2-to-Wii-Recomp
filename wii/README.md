@@ -69,6 +69,20 @@ to `ps2check`; run it again on the same folder to go further in. `--pnach <file>
 (wide screen, 60 pictures a second, fixes) in it, `--pnach-section <name>` with one of its sections; the runner then takes
 `--patches patches.txt`.
 
+When a run needs nothing new, `explore.py` tunes the translation for the Wii and repeats the run, which has to leave the same
+pictures and memory (`--no-tune` leaves this out):
+
+- It samples where the runs spend their time and lists the busy units in `generated/hot_units.txt`. The Wii's build makes those
+  for speed and the rest small, without being told. `--busy <percent>` sets how much of the time they cover (90). The link stops when the program is
+  larger than the console's memory: list fewer then.
+- It has the vector flags worked out only where the game reads them, if no recorded VU0 program does. By default they are worked
+  out after every sum, and the paired single form of the sums is not used. A program that no run sent is not looked at: play
+  the scenes that matter.
+- Its vector programs are `vurecomp --fast`. `--exact` keeps the console's arithmetic, for comparing.
+
+What is busy is measured on the PC in the scenes the runs reached, so reach a heavy one: `-- --load-state fight.state`, say, with
+`--frames` past the state's own frame (it counts from the game's start). Runs on the same folder add up.
+
 Code a game loads after its boot program (overlays, unpacked images) needs translating too. Where the loop cannot see it
 all (the image at the end of a run is the one it keeps), `PS2_CAPTURE_AOT_DIR=<folder>`,
 `PS2_CAPTURE_AOT_FRAMES=1200,2400` and `PS2_CAPTURE_AOT_BASES=0x00100000` save main memory from each base (on 16 KB) at those

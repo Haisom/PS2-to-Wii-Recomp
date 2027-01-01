@@ -212,7 +212,14 @@ endif()
 # The titles. Everything above is the same for every game; a runner is that with one game's translation and the code
 # written for that game, if any (cmake/Ps2Title.cmake, host/title.hpp).
 set(PS2_WII_DIR ${PROJECT_SOURCE_DIR})
-set(PS2_TITLE_FLAGS "-O1" CACHE STRING "Optimisation of the generated code (a title may say its own)")
+# (On the Wii the units that are not hot are built for size, and all without exceptions: the translated code throws none and
+# none passes through it, and the tables to unwind it were 2.5 MB of Tekken 5's 24 MB of MEM1.)
+if(WL_PLATFORM STREQUAL "wii")
+    set(_title_flags "-Os -fno-exceptions")
+else()
+    set(_title_flags "-O1")
+endif()
+set(PS2_TITLE_FLAGS "${_title_flags}" CACHE STRING "Optimisation of the generated code (a title may say its own)")
 option(PS2_COLD_BLOCKS "Wii: the units' code that no run of the title's cover began goes to MEM2 (eerecomp --cover)" ON)
 # (The compiler divides a function into run and never-run blocks only when it optimises for speed, not at -Os: the
 # divided units are built -O2 with -Os's ways named one by one: no padding before labels, stmw/lmw, a call's link
@@ -223,8 +230,8 @@ option(PS2_COLD_BLOCKS "Wii: the units' code that no run of the title's cover be
 # register of the game's with an island's address in it.)
 set(PS2_COLD_FLAGS "-O2;-falign-functions=4;-falign-jumps=1;-falign-loops=1;-falign-labels=1;-mmultiple;-fno-shrink-wrap;-fno-shrink-wrap-separate;-ffixed-r12;-ffixed-ctr;-fno-branch-count-reg" CACHE STRING "Wii, PS2_COLD_BLOCKS: the optimisation of the divided units")
 set(PS2_SMALL_FLAGS "--param=max-inline-insns-single=4;--param=max-inline-insns-auto=4;--param=early-inlining-insns=4;-fno-partial-inlining" CACHE STRING "Wii, PS2_COLD_BLOCKS: what the divided units built small are compiled with besides")
-set(PS2_HI_SHARE 40 CACHE STRING "Wii: percent of a title's units placed in MEM2 (0: none)")
-set(PS2_HOT_FLAGS "-ffp-contract=off" CACHE STRING "Wii: what the hot units are compiled with besides the title's flags")
+set(PS2_HI_SHARE "" CACHE STRING "Wii: percent of a title's units that are not hot placed in MEM2 (0: none; empty: 80 with a list of hot units, 40 without)")
+set(PS2_HOT_FLAGS "-O2;-ffp-contract=off" CACHE STRING "Wii: what the hot units are compiled with besides the title's flags")
 if(WL_PLATFORM STREQUAL "wii")
     option(PS2_HEAP_SITES "The runner's --census lists the call sites that hold the heap" OFF)
     # The Wii's units are assembled through tools/ppc_islands.py: the likely way of a test does not take a branch.
@@ -239,11 +246,14 @@ include(cmake/Ps2Title.cmake)
 # (never in the repository) makes the targets ps2wii and, off the Wii, ps2check.
 set(PS2_GENERATED "" CACHE PATH "The generic runner: the folder with the C++ generated for a game")
 set(PS2WII_TITLE "title" CACHE STRING "The generic runner: the title's folder name on the SD card (sd:/ps2/<name>)")
-set(PS2_HOT_UNITS "" CACHE FILEPATH "The generic runner, Wii: the units to build for speed (a list of names); the others are built small")
+set(PS2_HOT_UNITS "" CACHE FILEPATH "The generic runner, Wii: the units to build for speed (a list of names; empty: hot_units.txt of PS2_GENERATED, if there is one); the others are built small")
 if(PS2_GENERATED)
     set(_generic GENERATED "${PS2_GENERATED}" SD_NAME "${PS2WII_TITLE}")
+    # (tools/explore.py leaves the list it found beside the code)
     if(PS2_HOT_UNITS)
         list(APPEND _generic HOT_UNITS "${PS2_HOT_UNITS}")
+    elseif(EXISTS "${PS2_GENERATED}/hot_units.txt")
+        list(APPEND _generic HOT_UNITS "${PS2_GENERATED}/hot_units.txt")
     endif()
     ps2_add_title("" ${_generic})
 endif()

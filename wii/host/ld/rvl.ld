@@ -45,3 +45,8 @@ PROVIDE_HIDDEN( __ipcbufferLo = 0x933e0000 );
 PROVIDE_HIDDEN( __ipcbufferHi = 0x93400000 );
 
 INCLUDE ps2wii_common.ld
+
+/* A program past the end of either memory links without a word and never starts. (What is left is the heap: a title
+   needs megabytes of it, so this is the least, not enough.) */
+ASSERT(__Arena1Lo + 0x100000 <= __Arena1Hi, "The program does not fit MEM1: raise PS2_HI_SHARE, or list fewer hot units (wii/tools/explore.py --busy)")
+ASSERT(__Arena2Lo + 0x100000 <= __Arena2Hi, "The program does not fit MEM2: lower PS2_HI_SHARE, or look for code translated twice (wii/tools/windows.py fold)")

@@ -18,6 +18,10 @@ unpacks the real program) is treated the same way, as a window around a miss.
                                      that is the same code with other data); a
                                      miss outside every segment and window
                                      captures the loaded image around it
+  windows.py fold <dir> [<entries file>]
+                                     remove the images that lie in a larger one
+                                     with the same code, and point the entries
+                                     file at that one
   windows.py trim <dir> [<entries file>]
                                      bring a folder of images down to the limits
                                      below and tidy the entries file to match
@@ -103,6 +107,44 @@ def similar_saved(images, base, blob):
         if b == base and len(blob) // 2 <= size <= len(blob) * 2 and near_duplicate(open(path, 'rb').read(), blob):
             return name, path
     return None
+
+
+def containing_saved(images, base, blob):
+    """A larger saved image that has blob's code at blob's addresses, as (name, path, its base), or None."""
+    for name, b, size, _, path in images:
+        if b <= base and base + len(blob) <= b + size and len(blob) < size:
+            with open(path, 'rb') as f:
+                f.seek(base - b)
+                part = f.read(len(blob))
+            if near_duplicate(part, blob):
+                return name, path, b
+    return None
+
+
+def fold(folder, entries=None):
+    """Remove the images that lie in a larger one with the same code: a game's module captured twice, from two bases (the
+    memory below it was empty the second time), would be translated twice. Their entry lines move to the larger one."""
+    moved = {}
+    for name, base, size, _, path in sorted(saved_images(folder), key=lambda o: o[2]):
+        hit = containing_saved(saved_images(folder), base, open(path, 'rb').read())
+        if hit:
+            moved[name] = (hit[0], base - hit[2])
+            os.remove(path)
+    if moved and entries and os.path.isfile(entries):
+        lines = []
+        for line in open(entries).read().split('\n'):
+            if not line.lstrip().startswith('#'):
+                out = []
+                for tok in line.split():
+                    name, colon, at = tok.partition(':')
+                    while colon and name in moved:  # (the larger one may lie in a larger one still)
+                        name, at = moved[name][0], '%x' % (int(at, 16) + moved[name][1])
+                    out.append(name + colon + at)
+                line = ' '.join(out)
+            if not line.strip() or line not in lines:
+                lines.append(line)
+        open(entries, 'w', newline='\n').write('\n'.join(lines))
+    return len(moved)
 
 
 def trim(folder, entries=None, keep=None):
@@ -191,8 +233,8 @@ def loaded(elf, dump, spans, tokens, cap=0x800000):
 
 
 def main() -> None:
-    if len(sys.argv) < 2 or sys.argv[1] not in ('list', 'capture', 'trim') or \
-            len(sys.argv) not in ({'list': (3,), 'capture': (5, 6), 'trim': (3, 4)}[sys.argv[1]]):
+    if len(sys.argv) < 2 or sys.argv[1] not in ('list', 'capture', 'fold', 'trim') or \
+            len(sys.argv) not in ({'list': (3,), 'capture': (5, 6), 'fold': (3, 4), 'trim': (3, 4)}[sys.argv[1]]):
         sys.exit(__doc__)
     mode = sys.argv[1]
     sys.stdout.reconfigure(newline='\n')
@@ -200,6 +242,11 @@ def main() -> None:
         n = trim(sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else None)
         if n:
             print('trimmed %d images from %s (limits: %d per address, %d in all, %d MiB)' % (n, sys.argv[2], PER_BASE, TOTAL, TOTAL_BYTES >> 20))
+        return
+    if mode == 'fold':
+        n = fold(sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else None)
+        if n:
+            print('folded %d images of %s into larger ones' % (n, sys.argv[2]))
         return
     elf = open(sys.argv[2], 'rb').read()
     wins = windows(elf)
@@ -234,7 +281,12 @@ def main() -> None:
         crc = binascii.crc32(blob) & 0xFFFFFFFF
         stem = '%08X_%08X' % (base, crc)
         path = os.path.join(outdir, stem + '.bin')
-        if os.path.exists(path):
+        at = base                         # where the image that stands for this one begins
+        inside = containing_saved(saved_images(outdir), base, blob)
+        if inside:
+            stem, path, at = inside       # a part of an image saved already
+            os.utime(path)
+        elif os.path.exists(path):
             os.utime(path)                # used again: the newest
         else:
             hit = similar_saved(saved_images(outdir), base, blob)
@@ -256,7 +308,7 @@ def main() -> None:
                     continue
                 pc = int(token, 16)
                 if base <= pc < base + size:
-                    names[token] = '%s:%x' % (stem, pc - base)
+                    names[token] = '%s:%x' % (stem, pc - at)
             if names:
                 open(misses, 'w', newline='\n').write('\n'.join(names.get(t, t) for t in lines) + '\n')
 

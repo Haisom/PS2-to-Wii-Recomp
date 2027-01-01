@@ -48,8 +48,10 @@ python3 tests/ee/hidden_program.py "$scratch/hidden.elf" "$scratch/hidden.pnach"
 python3 wii/tools/mkiso.py "$scratch/hidden.iso" "$scratch/hidden.elf" >/dev/null
 python3 wii/tools/explore.py "$scratch/hidden.elf" --disc "$scratch/hidden.iso" --work "$scratch/hidden" --frames 20 \
     --pnach "$scratch/hidden.pnach" --pnach-section "Another third word" --pnach-section "A word every frame" \
-    --eerecomp "$scratch/eerecomp" --vurecomp "$scratch/vurecomp" | tail -n 1 | tee "$scratch/hidden.log"
+    --eerecomp "$scratch/eerecomp" --vurecomp "$scratch/vurecomp" | tee "$scratch/hidden.log"
 grep -q '^round 3: ran to the end; 0 new entries' "$scratch/hidden.log"
+# It ends by tuning the translation for the Wii, which has to leave the run as it was.
+grep -q '^tuned: .*; the run is the same$' "$scratch/hidden.log"
 PS2_DUMP="$scratch/hidden.ram" "$scratch/hidden/build/ps2check" --disc "$scratch/hidden.iso" --patches "$scratch/hidden/patches.txt" --frames 20 >>"$log" 2>&1
 python3 -c 'import struct, sys
 got = struct.unpack_from("<13I", open(sys.argv[1], "rb").read(), 0x300000)

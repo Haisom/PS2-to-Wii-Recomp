@@ -10,7 +10,8 @@
 #                               is not asked where it goes (ps2/unit_memory.hpp). Many games put a stack in the
 #                               scratchpad; a PC build with -DPS2_STACK_TRAP says whether one does.
 #       [FLAGS <flags>]         optimisation of the generated code (default PS2_TITLE_FLAGS)
-#       [HI_SHARE <percent>]    Wii: share of the units placed in MEM2 (default PS2_HI_SHARE)
+#       [HI_SHARE <percent>]    Wii: share of the units placed in MEM2 (default PS2_HI_SHARE, or
+#                               80 with HOT_UNITS and 40 without)
 #       [HOT_UNITS <file>]      Wii: the units built for speed, one name a line (tools/profile_groups.py --hot-units)
 #       [HOT_FLAGS <flags>]     Wii: what those are compiled with besides FLAGS
 #       [HEAT <file>])          Wii: the units' samples in a profile of the whole game and their code's size,
@@ -41,6 +42,14 @@ function(ps2_add_title name)
     endif()
     if(NOT DEFINED T_HI_SHARE)
         set(T_HI_SHARE "${PS2_HI_SHARE}")
+    endif()
+    if(T_HI_SHARE STREQUAL "")
+        # (hot units stay in MEM1 and are built for speed, which makes them larger: more of the others leave it)
+        if(T_HOT_UNITS)
+            set(T_HI_SHARE 80)
+        else()
+            set(T_HI_SHARE 40)
+        endif()
     endif()
     if(NOT DEFINED T_HOT_FLAGS)
         set(T_HOT_FLAGS "${PS2_HOT_FLAGS}")
