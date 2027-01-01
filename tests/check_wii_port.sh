@@ -43,6 +43,12 @@ boot qemu-ppc "$scratch/ppc-be/ps2check"
 echo "Booted the synthetic disc on big-endian PowerPC"
 build wii all -DCMAKE_TOOLCHAIN_FILE="$DEVKITPRO/cmake/Wii.cmake"
 for dol in ps2wii ps2wii_loader; do [ "$(stat -c %s "$scratch/wii/$dol.dol")" -gt 256 ]; done
+cmake --build "$scratch/wii" --target ps2wii_app >>"$log" 2>&1
+python3 - "$scratch/wii/app.zip" <<'PY'
+import sys, zipfile
+names = [n.rsplit('/', 1)[1] for n in zipfile.ZipFile(sys.argv[1]).namelist() if not n.endswith('/')]
+assert sorted(names) == ['boot.dol', 'icon.png', 'meta.xml', 'program.dol'], names
+PY
 # libogc must take MEM2's heap bounds from the linker script (wii/host/arena_wii.c), not its own weak, empty definitions.
 for elf in ps2wii ps2wii_loader; do
     found=$(find "$scratch/wii" -name "$elf" -o -name "$elf.elf" | head -1)

@@ -303,5 +303,18 @@ function(ps2_add_title name)
         target_link_options(ps2wii_loader${_s} PRIVATE "-L${PS2_WII_DIR}/host/ld" "-T${PS2_WII_DIR}/loader/ld/rvl.ld")
         set_property(TARGET ps2wii_loader${_s} APPEND PROPERTY LINK_DEPENDS "${PS2_WII_DIR}/loader/ld/rvl.ld" "${PS2_WII_DIR}/host/ld/ps2wii_common.ld")
         ogc_create_dol(ps2wii_loader${_s})
+        # The app as the Homebrew Channel reads it, in a zip to unpack onto the card: apps/<title>/ with the loader as
+        # boot.dol, the runner as program.dol, meta.xml and an icon drawn here. Not made by a plain build: it holds the
+        # game's translated code, so it is for its maker's own console.
+        find_package(Python3 COMPONENTS Interpreter)
+        if(Python3_FOUND)
+            string(REPLACE "ps2wii_loader" "app" _app ps2wii_loader${_s})
+            add_custom_target(ps2wii_app${_s}
+                COMMAND ${Python3_EXECUTABLE} ${PS2_WII_DIR}/tools/wii_package.py --dol ${CMAKE_BINARY_DIR}/ps2wii_loader${_s}.dol
+                    --extra ${CMAKE_BINARY_DIR}/ps2wii${_s}.dol:program.dol --app-dir ${_sd} --name ${_sd}
+                    --short-description "A PS2 game recompiled for the Wii"
+                    --output ${CMAKE_BINARY_DIR}/${_app}.zip
+                DEPENDS ps2wii${_s} ps2wii_loader${_s} VERBATIM)
+        endif()
     endif()
 endfunction()

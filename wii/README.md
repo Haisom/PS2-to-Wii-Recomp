@@ -76,6 +76,9 @@ With `PS2_FAST_FP`, the default, last bits differ. Recordings and captures are t
     sd:/apps/<title>/program.dol    ps2wii.dol
     sd:/ps2/<title>/                the disc, split into files under 4 GB (tools/ps2_disc.py)
 
+`cmake --build build/wii --target ps2wii_app` makes `app.zip` (`app_<title>.zip` for a title of its own), which holds the
+`apps` folder.
+
 `--memcard memcard.ps2` (in `config.txt`) puts a memory card in slot 1, a file in the title's folder that PCSX2 can read too.
 It stays in its file, behind a cache of 99 KB; `mcformat.py` makes a formatted one, and a missing file is an unformatted card.
 Without the option the slot is empty.
@@ -104,6 +107,8 @@ None of these change what `eerecomp` does without them.
 | Tool | What it does |
 |---|---|
 | `disc.py`, `mkiso.py` | turn a CD dumped as BIN and CUE into an ISO, list and extract its files; make a small test disc |
+| `wii_package.py` | makes the Homebrew Channel app of a title in a zip (the target `ps2wii_app`): your own build, not to be passed on |
+| `fma_check.py` | lists the fused multiply-adds in PowerPC objects, for code that must give another machine's bits |
 | `mcformat.py` | makes an empty formatted memory card for `--memcard`, or checks one |
 | `wavcheck.py` | looks for gaps, clicks and a wrong length in a sound recording (needs NumPy) |
 | `ps2_disc.py` | splits a disc image for FAT32, or packs the sectors some runs read |
