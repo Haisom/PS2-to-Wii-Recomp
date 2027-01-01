@@ -146,7 +146,7 @@ bool pull() {
     return true;
 }
 
-// (a host decoder of a game's movie library, mpeg_native.inc: when the input runs dry it has the game send more, as
+// (a host decoder of a game's movie library, which a title may bring: when the input runs dry it has the game send more, as
 // the library's own code would; false when there is no more)
 bool (*g_refill)() = nullptr;
 

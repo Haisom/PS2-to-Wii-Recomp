@@ -19,8 +19,7 @@ quadwords as the program found them. Sums and products are flattened and sorted,
 instruction order do not show; Name<k>[u].lane(+) is the row `lane` of the matrix in Name<k>..Name<k+2> (+ Name<k+3>)
 times the vector u. Selectors: words of fixed quadwords the program branches on (--all explores them).
 
-As a library: Strip(top, out, count, fixed, names).paths(code, entry) -> summaries of every path (wii/games/
-tekken5/tools/shader_kinds.py uses it).
+As a library: Strip(top, out, count, fixed, names).paths(code, entry) -> summaries of every path.
 """
 import math
 import re

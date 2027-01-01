@@ -1924,7 +1924,7 @@ constexpr int kEnvKind = 0x100;
 WlGxDirectLayout g_plain_layout;  // the layout of the last apply()
 // The parts of the last setup applied, each by what it was made of: a setup that differs from it only in its texture,
 // which most do, sends none of them again (while g_applied.fine says they are what GX holds).
-// The IPU's CSC (mpeg_native.inc CscTables: 1.164 (Y - 16) + 1.596 (Cr - 128) and so on) as TEV stages over maps 0,
+// The IPU's CSC (1.164 (Y - 16) + 1.596 (Cr - 128) and so on) as TEV stages over maps 0,
 // 1, 2 (Y, Cb, Cr), half of it summed and doubled at the end: each chroma stage is lerp(a, b, chroma) = a + (b - a)
 // chroma, a slope of each sign and an offset per channel, the offsets' rest preloaded in REG0 and two biases of -128.
 // (Fitted against the CSC over all Y, Cb, Cr with wl_tev_eval: 0.6 of 255 off on average, 4 at most; the 16-bit

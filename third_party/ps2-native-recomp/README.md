@@ -20,8 +20,7 @@ upstream ancestor, `9523732`. It brings:
   vector unit (`vu.hpp`), and VU programs in the host's floats (`vurecomp --fast`);
 - functions of a game replaced by host code (`ee_native.hpp`, `eerecomp --natives`);
 - display lists read where the DMA tags point (`dmac.hpp`, `vif.hpp`), interfaces for a
-  GS backend that transforms and lights vertices itself (`gs/gpu/gpu.hpp`), a decoder
-  for Sony's libmpeg 3.0 streams (`ipu/mpeg_native.inc`).
+  GS backend that transforms and lights vertices itself (`gs/gpu/gpu.hpp`).
 
 Also changed here, each credited in [the notices](../../THIRD_PARTY_NOTICES.md): the software GS's row-wise paths
 (`runtime/src/gs/raster.cpp`) and the sound chip's recorder (`runtime/src/iop/spu2_trace.hpp`) from WiiLibs, and the exact

@@ -30,7 +30,7 @@ Nothing from a game is committed: no disc files, generated code, dumps or frames
 | `loader/` | the small `boot.dol` the Homebrew Channel starts, which loads the runner |
 | `cmake/` | build helpers. `Ps2Title.cmake` has `ps2_add_title`: a runner from a translation and, if there is any, a title's code |
 | `tools/` | assembler wrapper, disc and profile tools, runs in Dolphin and on a Wii |
-| `games/<title>/` | code written for one game |
+| `games/<title>/` | code of your own for one game; none is included |
 
 ## Building
 
@@ -72,7 +72,7 @@ to `ps2check`; run it again on the same folder to go further in. `--pnach <file>
 Code a game loads after its boot program (overlays, unpacked images) needs translating too. Where the loop cannot see it
 all (the image at the end of a run is the one it keeps), `PS2_CAPTURE_AOT_DIR=<folder>`,
 `PS2_CAPTURE_AOT_FRAMES=1200,2400` and `PS2_CAPTURE_AOT_BASES=0x00100000` save main memory from each base (on 16 KB) at those
-frames. `eerecomp --aot <folder>` takes such images: `games/tekken5/generate.sh` does all of this for one game.
+frames. `eerecomp --aot <folder>` takes such images.
 
 To check a translation: `PS2_VU0_VERIFY=1` runs each VU0 program in the interpreter as well and reports any difference,
 `PS2_VU_CHECK=1` does so for one VU1 call in 64, and `PS2_VU0_INTERPRET=1` or `PS2_VU_INTERPRET=1` leaves the translation out.
@@ -106,7 +106,8 @@ with a GameCube controller, a Wii Remote (sideways, or upright with a Nunchuk) o
 
 ## A title of its own
 
-A game that needs more speed than its translation has gets a folder `games/<name>/` with a `CMakeLists.txt` that calls
+None is included here; [tekken5-wii](https://github.com/wize-logic/tekken5-wii) has one for Tekken 5. A game that needs more
+speed than its translation has gets a folder `games/<name>/` with a `CMakeLists.txt` that calls
 `ps2_add_title(<name> GENERATED ... SOURCES ...)` and sources that define `ps2wii::title` (`host/title.hpp`). They can
 register vector programs written by hand, read display lists where the DMA tags point, and replace functions of the game:
 

@@ -157,7 +157,7 @@ struct StripTransform {
 // Memory for a frame's arrays: it stays as it is until the frame is drawn (nullptr: there is none).
 void *strip_room(std::uint32_t bytes);
 // Pictures host code writes straight in the backend's texture format (a movie's decoder, runtime/src/ipu/
-// mpeg_native.inc): what the game then uploads from that memory as 32-bit pixels is taken as those textures, nothing
+// a title's movie decoder): what the game then uploads from that memory as 32-bit pixels is taken as those textures, nothing
 // copied or converted. host_picture_format: the format such a picture is to be written in (kHostNone: the backend
 // takes none). host_picture: `columns` columns of column_w x height texels, column i at base + i * stride, each as
 // kHostRgb5a3 tiles (GX's RGB5A3: 4x4 texels of 16 bits, big-endian, a column's tiles in rows) or as kHostYuv planes
