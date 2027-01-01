@@ -83,8 +83,10 @@ With `PS2_FAST_FP`, the default, last bits differ. Recordings and captures are t
 It stays in its file, behind a cache of 99 KB; `mcformat.py` makes a formatted one, and a missing file is an unformatted card.
 Without the option the slot is empty.
 
-`-DPS2WII_TITLE=<title>` sets the folder's name. The launcher offers sound, frame skipping and diagnostics. HOME goes back to
-the loader's caller. A run that crashes shows a report and writes it to the card.
+`-DPS2WII_TITLE=<title>` sets the folder's name. The launcher offers sound, frame skipping and diagnostics, and keeps
+the choices in `launcher.txt` in the title's folder (`sound`, `every_frame`, `diagnostics` as `key=0|1`). It is moved through
+with a GameCube controller, a Wii Remote (sideways, or upright with a Nunchuk) or a Classic Controller. Options in
+`config.txt` win over it, and `--no-launcher` or `--net` leaves it out. HOME goes back to the loader's caller. A run that crashes shows a report and writes it to the card.
 
 ## A title of its own
 
