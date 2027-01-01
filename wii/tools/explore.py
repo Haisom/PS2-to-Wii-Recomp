@@ -2,7 +2,7 @@
 """explore.py - translate a game's code by running it: what a run finds missing goes into the next translation.
 
     explore.py <boot program> --disc <game.iso> --work <folder> [--rounds 12] [--frames 3600]
-               [--cmake -DNAME=VALUE ...] [-- <more for ps2check: --press 400:start ...>]
+               [--pnach <patch file> [--pnach-section <name>]] [--cmake=-DNAME=VALUE ...] [-- <more for ps2check: --press 400:start ...>]
 
 Each round builds ps2check with the code translated so far and runs the game for the frames asked for. Kept in the
 folder, and taken into the next round:
@@ -11,6 +11,9 @@ folder, and taken into the next round:
     overlays/     images of memory the game unpacks or loads code into (windows.py)
     vu0/, vu1/    vector programs it sent that had no translation
     explore.log   the last run's output
+
+With --pnach the program is translated with a PCSX2 patch file's changes in it (pnach.py), and patches.txt beside entries.txt is
+what the runner's --patches takes.
 
 It ends when a run needs nothing new, or after --rounds. generated/ is then what -DPS2_GENERATED takes. What a run does not
 reach stays unknown: play further in (--press, --load-state) and run it again on the same folder.
@@ -28,6 +31,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 WINDOWS = Path(__file__).resolve().with_name('windows.py')
+PNACH = Path(__file__).resolve().with_name('pnach.py')
 
 
 def token(text):
@@ -52,9 +56,24 @@ def call(command, log, **more):
         raise SystemExit(f'{tail}\nexplore.py: {Path(str(command[0])).name} failed (all of it in {log})')
 
 
+def patch(a, work):
+    """The program with the patch files' changes in it, the list for the runner, and what the translator switches by a variable."""
+    patched, listed, toggles = work / 'patched.elf', work / 'patches.txt', work / 'toggles.txt'
+    toggles.unlink(missing_ok=True)
+    chosen = [x for name in a.pnach_section for x in ('--section', name)]
+    done = subprocess.run([sys.executable, str(PNACH), 'apply', str(a.program), str(patched), str(listed), *chosen, *map(str, a.pnach)],
+                          capture_output=True, text=True)
+    if done.returncode:
+        raise SystemExit(done.stderr.strip())
+    print(done.stdout.strip())
+    a.program = patched
+    a.more = ['--patches', str(listed), *a.more]
+    a.toggles = ['--toggles', toggles] if toggles.exists() else []
+
+
 def translate(a, work, log):
     generated = work / 'generated'
-    call([a.eerecomp, a.program, '--entries', work / 'entries.txt', '--overlays', work / 'overlays', '--out', generated], log)
+    call([a.eerecomp, a.program, '--entries', work / 'entries.txt', '--overlays', work / 'overlays', *a.toggles, '--out', generated], log)
     call([a.vurecomp, work / 'vu1', generated, '--vu0-dir', work / 'vu0'], log)
 
 
@@ -104,10 +123,12 @@ def main():
     ap.add_argument('--frames', type=int, default=3600)
     ap.add_argument('--eerecomp', default=os.environ.get('EERECOMP') or shutil.which('eerecomp'))
     ap.add_argument('--vurecomp', default=os.environ.get('VURECOMP') or shutil.which('vurecomp'))
+    ap.add_argument('--pnach', type=Path, action='append', default=[], help='a PCSX2 patch file')
+    ap.add_argument('--pnach-section', action='append', default=[], help='one of its sections, by name')
     ap.add_argument('--cmake', action='append', default=[], help='one more option for the build, such as --cmake=-DPS2_FAST_FP=OFF')
     ap.add_argument('--jobs', type=int)
     a = ap.parse_args(argv)
-    a.more = more
+    a.more, a.toggles = more, []
     if not a.eerecomp or not a.vurecomp:
         raise SystemExit('explore.py: where are the translators? (--eerecomp and --vurecomp, or EERECOMP and VURECOMP)')
     work = a.work.resolve()
@@ -116,6 +137,8 @@ def main():
     (work / 'entries.txt').touch()
     log = work / 'build.log'
     log.write_text('')
+    if a.pnach:
+        patch(a, work)
     programs = lambda: sum(1 for k in ('vu0', 'vu1') for _ in (work / k).glob('*.bin'))
     translate(a, work, log)
     for n in range(1, a.rounds + 1):

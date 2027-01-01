@@ -2,7 +2,7 @@
 // and a memory dump to compare between hosts (x86 against big-endian PowerPC under qemu). Not the Wii's runner.
 //
 //   ps2check --disc <iso> [--frames N] [--press F:BUTTON]... [--frames-dir DIR --frame-every N] [--memcard FILE]
-//            [--load-state FILE] [--save-state F:FILE] [--trace-syscalls]
+//            [--axis F:lx|ly|rx|ry:VALUE[:FRAMES]]... [--patches FILE] [--misses FILE] [--load-state FILE] [--save-state F:FILE] [--trace-syscalls]
 //
 // PS2_DUMP=<file> (the runtime's own) writes the memories when the run ends.
 #include "ps2/phase.hpp"
@@ -47,6 +47,17 @@ int main(int argc, char **argv) {
             ps2::g_options.draw_every = every == "auto" ? 0u : std::max(1u, static_cast<unsigned>(std::strtoul(every.c_str(), nullptr, 10)));
         }
         else if (a == "--memcard") ps2::g_options.memcard_path = next();
+        else if (a == "--patches") {  // (the list wii/tools/pnach.py writes)
+            const char *const list = next();
+            if (!ps2::load_patches(list)) {
+                std::fprintf(stderr, "ps2check: --patches %s: not there\n", list);
+                return 2;
+            }
+        } else if (a == "--axis") {
+            ps2::AxisPress press;
+            if (!ps2::parse_axis(next(), press)) return 2;
+            ps2::g_options.axis_presses.push_back(press);
+        }
         else if (a == "--misses") ps2::g_options.misses_path = next();  // (the addresses without a translation: wii/tools/explore.py)
         else if (a == "--load-state") load_path = next();
         else if (a == "--trace-syscalls") ps2::g_options.trace_syscalls = true;

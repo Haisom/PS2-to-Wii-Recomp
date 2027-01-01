@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""hidden_program.py <out.elf>: a synthetic EE program whose code a translator cannot all find by reading it.
+"""hidden_program.py <out.elf> [<out.pnach>]: a synthetic EE program whose code a translator cannot all find by reading it.
 
 It calls a function whose address it works out with an exclusive or, then unpacks a second program (kept with every bit
 turned over) into memory the ELF has no segment for and calls that. Each leaves a word at 0x00300000. For wii/tools/explore.py.
+The patch file changes the third word's code, and writes two words of data: one in a section to be left out.
 """
 import struct
 import sys
@@ -51,3 +52,13 @@ elf[:7] = b'\x7fELF\x01\x01\x01'
 struct.pack_into('<HHIIIIIHHHHHH', elf, 16, 2, 8, 1, TEXT, 52, 0, 0x20924001, 52, 32, 1, 40, 0, 0)
 struct.pack_into('<8I', elf, 52, 1, 0x1000, TEXT, TEXT, len(image), len(image), 5, 0x1000)
 open(sys.argv[1], 'wb').write(bytes(elf + image))
+if len(sys.argv) > 2:
+    third = TEXT + 4 * main.index(ori(T0, T0, 3))
+    open(sys.argv[2], 'w').write(f'''gametitle=synthetic
+[Another third word]
+patch=0,EE,{third:08X},word,{ori(T0, T0, 0xBEEF):08X}
+[Left out]
+patch=1,EE,{RESULT + 0x20:08X},word,11111111
+[A word every frame]
+patch=1,EE,2{RESULT + 0x30:07X},extended,CAFE0001
+''')
