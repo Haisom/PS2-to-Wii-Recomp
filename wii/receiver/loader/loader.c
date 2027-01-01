@@ -1195,7 +1195,7 @@ int main(int argc, char **argv)
 		SYS_SetArena1Hi((void *)ARGS_AT);
 	say_init();
 	if (XI_RECEIVER)
-		printf("\n\n  XI Wiiload Receiver 1.3\n");
+		printf("\n\n  PS2 Wiiload Receiver 1.3\n");
 	else
 		printf("\n\n  XI on Anything's loader\n");
 	SYS_SetResetCallback(on_reset);

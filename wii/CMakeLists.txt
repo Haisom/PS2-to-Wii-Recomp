@@ -298,11 +298,11 @@ if(WL_PLATFORM STREQUAL "wii")
         COMPILE_DEFINITIONS "XI_RECEIVER_IMAGE=\"${CMAKE_BINARY_DIR}/xi-receiver.dol\"")
     add_dependencies(xi-receiver-start xi-receiver)
     ogc_create_dol(xi-receiver-start)
-    add_custom_command(OUTPUT "${CMAKE_BINARY_DIR}/XI-Wiiload-Receiver.zip"
+    add_custom_command(OUTPUT "${CMAKE_BINARY_DIR}/PS2-Wiiload-Receiver.zip"
         COMMAND ${CMAKE_COMMAND} -E make_directory receiver-sd/apps/xi-receiver
         COMMAND ${CMAKE_COMMAND} -E copy xi-receiver.dol receiver-sd/apps/xi-receiver/boot.dol
         COMMAND ${CMAKE_COMMAND} -E copy ${_rx}/loader/meta.xml receiver-sd/apps/xi-receiver/meta.xml
-        COMMAND ${CMAKE_COMMAND} -E chdir receiver-sd ${CMAKE_COMMAND} -E tar cf "${CMAKE_BINARY_DIR}/XI-Wiiload-Receiver.zip" --format=zip apps
+        COMMAND ${CMAKE_COMMAND} -E chdir receiver-sd ${CMAKE_COMMAND} -E tar cf "${CMAKE_BINARY_DIR}/PS2-Wiiload-Receiver.zip" --format=zip apps
         WORKING_DIRECTORY "${CMAKE_BINARY_DIR}" DEPENDS xi-receiver ${_rx}/loader/meta.xml VERBATIM)
-    add_custom_target(receiver_app DEPENDS "${CMAKE_BINARY_DIR}/XI-Wiiload-Receiver.zip" xi-receiver-start xi-return-test)
+    add_custom_target(receiver_app DEPENDS "${CMAKE_BINARY_DIR}/PS2-Wiiload-Receiver.zip" xi-receiver-start xi-return-test)
 endif()

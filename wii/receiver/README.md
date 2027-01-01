@@ -1,7 +1,8 @@
 # The receiver
 
-`xi-receiver` of [XI on Anything](https://github.com/wize-logic/xi-on-anything) at `139d21c054653c669138abb6e71e096a87fe7c75`, [MIT](../../licenses/notices/xi-on-anything.txt). Every file but
-this one is byte for byte what it is there, because that is what was tried on a real Wii. Change it there and copy it.
+`xi-receiver` of [XI on Anything](https://github.com/wize-logic/xi-on-anything) at `139d21c054653c669138abb6e71e096a87fe7c75`, [MIT](../../licenses/notices/xi-on-anything.txt). Its code is
+what it is there, because that is what was tried on a real Wii. Only the name it shows is ours, "PS2 Wiiload Receiver": a line of `loader/loader.c` and the
+texts of `loader/meta.xml`. Every other file but this one is byte for byte the same. Change the code there and copy it. The app's folder has to stay `apps/xi-receiver`.
 
 | Here | There |
 |---|---|

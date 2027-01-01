@@ -28,7 +28,7 @@ Nothing from a game is committed: no disc files, generated code, dumps or frames
 | `iop/` | the sound chip's mixing in paired singles |
 | `host/` | the runner (`main_wii.cpp`), its launcher, the PC checker (`check_main.cpp`), the disc reader, the linker script. `title.hpp` is what a title's own code is to the runner |
 | `loader/` | the small `boot.dol` the Homebrew Channel starts, which loads the runner |
-| `receiver/` | the app that takes one program after another over the network, from [XI on Anything](https://github.com/wize-logic/xi-on-anything), unchanged |
+| `receiver/` | the app that takes one program after another over the network, from [XI on Anything](https://github.com/wize-logic/xi-on-anything), its code unchanged |
 | `cmake/` | build helpers. `Ps2Title.cmake` has `ps2_add_title`: a runner from a translation and, if there is any, a title's code |
 | `tools/` | assembler wrapper, disc and profile tools, runs in Dolphin and on a Wii |
 | `games/<title>/` | code of your own for one game; none is included |
@@ -129,11 +129,12 @@ with a GameCube controller, a Wii Remote (sideways, or upright with a Nunchuk) o
 
 Builds can be tried on a Wii over the network with nobody at it. The Wii waits in the receiver (`receiver/`) and comes back to it when a run ends.
 
-1. Build it: `cmake --build <build> --target receiver_app` makes `XI-Wiiload-Receiver.zip`. Unpack it onto the SD card.
+1. Build it: `cmake --build <build> --target receiver_app` makes `PS2-Wiiload-Receiver.zip`. Unpack it onto the SD card.
 2. Put the game's disc on the card as `sd:/ps2/<title>/`. It is the one thing that is not sent.
-3. Start "XI Wiiload Receiver" in the Homebrew Channel. It shows the Wii's address, and RESET leaves it. The first PC that sends a whole program is the only one
-   it takes programs from afterwards.
-4. Run something:
+3. Start "PS2 Wiiload Receiver" in the Homebrew Channel. It shows the Wii's address, and RESET leaves it.
+4. Pair it with your PC once: `WIILOAD=tcp:<address> wiiload <build>/xi-return-test.dol`, then tap RESET on the Wii within 45 seconds when it asks
+   whether to trust the PC. The receiver keeps the PC's address on the card and takes programs from no other. The test shows a message and returns to the receiver.
+5. Run something:
 
        wii/tools/wii_net_run.py --wii <address> --title <title> --name try -- --run 600
 
