@@ -63,6 +63,8 @@ python3 tests/ee/strip_program.py "$scratch/strip.elf"
 python3 wii/tools/mkiso.py "$scratch/strip.iso" "$scratch/strip.elf" >/dev/null
 python3 wii/tools/explore.py "$scratch/strip.elf" --disc "$scratch/strip.iso" --work "$scratch/strip" --frames 61 \
     --eerecomp "$scratch/eerecomp" --vurecomp "$scratch/vurecomp" | tee "$scratch/strip.log"
+grep -q '^1 more vector programs lie in memory' "$scratch/strip.log"
+test -s "$scratch/strip/generated/vu1_unseen_000.cpp"
 grep -q '^strips for GX: 1 vector programs leave their vertices to it, 1 bend vertices in paired singles, 1 do not fit; the run is the same' "$scratch/strip.log"
 # The program that only calls the others starts without its vector registers (recomp/vufast_gen.cpp, light_start), and all of them
 # together do what the interpreter does (its exact sums round a few pixels' edges differently).

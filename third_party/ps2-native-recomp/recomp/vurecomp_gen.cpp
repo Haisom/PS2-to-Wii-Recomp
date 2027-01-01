@@ -33,6 +33,7 @@ struct Program {
     std::size_t root = 0;      // the recorded program this one comes from: its place in the recording order (a recorded program: its own)
     bool target = false;       // a jump target that no input named
     std::size_t group = 0;     // the file it is written to
+    bool unseen = false;      // Input::unseen
 };
 
 std::uint32_t word(const std::vector<std::uint8_t> &code, std::uint32_t at) {
@@ -1347,14 +1348,18 @@ Result generate_files(std::vector<Input> inputs, const fs::path &out_dir, std::u
             continue;
         }
         p.key = key;
+        p.unseen = in.unseen && p.unit == 1;
         if (ps2::vu::branch_in_delay_slot(p.code.data(), kMask, p.entry)) continue;
         const auto [at, fresh] = recorded_keys.emplace(std::make_pair(p.unit, p.key), programs.size());
         if (fresh) programs.push_back(std::move(p));
-        else if (better_copy(p, programs[at->second])) programs[at->second] = std::move(p);
+        else if (p.unseen != programs[at->second].unseen ? !p.unseen : better_copy(p, programs[at->second])) programs[at->second] = std::move(p);
     }
     std::set<std::pair<int, std::uint64_t>> keys;
     for (const Program &p : programs) keys.emplace(p.unit, p.key);
     const std::size_t recorded = programs.size();
+    // (what a recorded program jumps to is as good as recorded: those first, each found one's jumps with its own file)
+    std::stable_sort(programs.begin(), programs.end(), [](const Program &a, const Program &b) { return a.unseen < b.unseen; });
+    for (std::size_t i = 0; i < recorded; ++i) recorded_keys[{programs[i].unit, programs[i].key}] = i;
     // A tool run gives every input the time it was recorded: the files are then made so that a later recording changes the last files only
     // (below). Without a time (live compiling, the tests) the programs are sorted by key as before.
     const bool recorded_order = std::any_of(programs.begin(), programs.end(), [](const Program &p) { return p.order != 0; });
@@ -1362,6 +1367,7 @@ Result generate_files(std::vector<Input> inputs, const fs::path &out_dir, std::u
         std::vector<std::size_t> by_time(recorded);
         for (std::size_t i = 0; i < recorded; ++i) by_time[i] = i;
         std::sort(by_time.begin(), by_time.end(), [&](std::size_t a, std::size_t b) {
+            if (programs[a].unseen != programs[b].unseen) return programs[b].unseen;
             return programs[a].order != programs[b].order ? programs[a].order < programs[b].order : programs[a].key < programs[b].key;
         });
         for (std::size_t rank = 0; rank < recorded; ++rank) programs[by_time[rank]].root = rank;
@@ -1380,7 +1386,13 @@ Result generate_files(std::vector<Input> inputs, const fs::path &out_dir, std::u
         for (std::uint32_t target : targets) {
             const std::uint64_t key = key_of(programs[i].unit, programs[i].code, target);
             if (ps2::vu::branch_in_delay_slot(programs[i].code.data(), kMask, target)) continue;
-            if (keys.emplace(programs[i].unit, key).second) programs.push_back(Program{key, target, programs[i].code, programs[i].unit, programs[i].order, programs[i].root, true});
+            if (keys.emplace(programs[i].unit, key).second) {
+                programs.push_back(Program{key, target, programs[i].code, programs[i].unit, programs[i].order, programs[i].root, true});
+                programs.back().unseen = programs[i].unseen;
+            } else if (const auto at = recorded_keys.find({programs[i].unit, key}); at != recorded_keys.end() && !programs[i].unseen && programs[at->second].unseen) {
+                programs[at->second].unseen = false;
+                programs[at->second].root = programs[i].root;
+            }
         }
     }
     if (recorded_order) {
@@ -1437,14 +1449,17 @@ Result generate_files(std::vector<Input> inputs, const fs::path &out_dir, std::u
         if (std::ifstream in(path, std::ios::binary); in) before.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
         if (before != text || !fs::exists(path)) std::ofstream(path, std::ios::binary) << text;
     };
-    std::map<std::size_t, std::string> files;
-    for (std::size_t i = 0; i < programs.size(); ++i) files[programs[i].group] += bodies[i];
-    for (const auto &[group, bodies_text] : files) {
+    std::map<std::pair<bool, std::size_t>, std::string> files;
+    std::size_t first_unseen = ~std::size_t{0};
+    for (const Program &p : programs)
+        if (p.unseen) first_unseen = std::min(first_unseen, p.group);
+    for (std::size_t i = 0; i < programs.size(); ++i) files[{programs[i].unseen, programs[i].group - (programs[i].unseen ? first_unseen : 0)}] += bodies[i];
+    for (const auto &[which, bodies_text] : files) {
         std::string text = g_fast ? "#include \"ps2/vu_fast.hpp\"\n\nnamespace gen {\n\nusing namespace ps2;\nusing namespace ps2::vufast;\n\n"
                                   : "#include \"ps2/vu_ops.hpp\"\n#include <cstdio>\n\nnamespace gen {\n\nusing namespace ps2;\nusing namespace ps2::vuops;\n\n";
         text += bodies_text;
         text += "}\n";
-        put(std::format("vu1_{:03}.cpp", group), text);
+        put(std::format("vu1_{}{:03}.cpp", which.first ? "unseen_" : "", which.second), text);
     }
     std::string table = "#include \"ps2/vu_ops.hpp\"\n\nnamespace gen {\n";
     for (const auto &n : names) table += std::format("void {}(ps2::Vu0Regs &r, std::uint8_t *mem);\n", n);

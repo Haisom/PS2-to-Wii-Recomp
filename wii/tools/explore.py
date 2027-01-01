@@ -10,6 +10,8 @@ folder, and taken into the next round:
     entries.txt   addresses the game called that the translator had not found (addresses, or <image>:<offset>)
     overlays/     images of memory the game unpacks or loads code into (windows.py)
     vu0/, vu1/    vector programs it sent that had no translation
+    vu1_unseen/   vector programs found in its memory that no run has sent (vu_static.py): translated too, as another scene may
+                  send them, and kept apart from the busy code on the Wii
     busy.txt      how often the runs were seen in each unit of the translation
     explore.log   the last run's output
 
@@ -50,6 +52,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 WINDOWS = Path(__file__).resolve().with_name('windows.py')
+FINDER = Path(__file__).resolve().with_name('vu_static.py')
 STRIPS = Path(__file__).resolve().with_name('vu_strips.py')
 PNACH = Path(__file__).resolve().with_name('pnach.py')
 CLOCK = '1104537600'  # (the PS2's clock in every run, 1 January 2005: games keep the time in memory, and the runs are compared)
@@ -77,6 +80,21 @@ def call(command, log, **more):
         raise SystemExit(f'{tail}\nexplore.py: {Path(str(command[0])).name} failed (all of it in {log})')
 
 
+def find_unseen(work, log):
+    """Keeps the vector programs that lie in the memory the last run left and that no run has sent (vu_static.py). How many are new."""
+    dump, found, kept = work / 'last' / 'ram.bin', work / 'found', work / 'vu1_unseen'
+    shutil.rmtree(found, ignore_errors=True)
+    if not dump.exists():
+        return 0
+    call([sys.executable, FINDER, f'{dump}@0', '-o', found], log)
+    have = {f.name.split('_')[0] for folder in ('vu1', 'vu1_unseen') for f in (work / folder).glob('*.bin')}
+    new = [f for f in sorted((found / 'vu1').glob('*.bin')) if f.name.split('_')[0] not in have]
+    for f in new:
+        shutil.copyfile(f, kept / f.name)
+    shutil.rmtree(found, ignore_errors=True)
+    return len(new)
+
+
 def patch(a, work):
     """The program with the patch files' changes in it, the list for the runner, and what the translator switches by a variable."""
     patched, listed, toggles = work / 'patched.elf', work / 'patches.txt', work / 'toggles.txt'
@@ -102,7 +120,7 @@ def translate(a, work, log, hot=(), flags_by_readers=False):
         (work / 'held.txt').write_text(''.join(u + '\n' for u in hot))
         tuned += ['--held-units', work / 'held.txt']
     call([a.eerecomp, a.program, '--entries', work / 'entries.txt', '--overlays', work / 'overlays', *a.toggles, *tuned, '--out', generated], log)
-    call([a.vurecomp, work / 'vu1', generated, '--vu0-dir', work / 'vu0', *([] if a.exact else ['--fast'])], log)
+    call([a.vurecomp, work / 'vu1', generated, '--vu0-dir', work / 'vu0', '--vu1-unseen', work / 'vu1_unseen', *([] if a.exact else ['--fast'])], log)
     (generated / 'vu1_strips.cpp').unlink(missing_ok=True)  # (strips() makes it, at the end)
     if hot:
         listed.write_text(''.join(u + '\n' for u in hot))
@@ -377,7 +395,7 @@ def main():
     if not a.eerecomp or not a.vurecomp:
         raise SystemExit('explore.py: where are the translators? (--eerecomp and --vurecomp, or EERECOMP and VURECOMP)')
     work = a.work.resolve()
-    for name in ('overlays', 'vu0', 'vu1'):
+    for name in ('overlays', 'vu0', 'vu1', 'vu1_unseen'):
         (work / name).mkdir(parents=True, exist_ok=True)
     (work / 'entries.txt').touch()
     log = work / 'build.log'
@@ -393,8 +411,14 @@ def main():
         sent = programs() - before
         print(f'round {n}: {ended}; {len(new)} new entries, {captured} new images, {sent} new vector programs', flush=True)
         if not new and not captured and not sent:
+            unseen = find_unseen(work, log)
+            if unseen:
+                print(f'{unseen} more vector programs lie in memory, which no run has sent', flush=True)
             if ended != 'ran to the end':
                 return 1
+            if unseen:  # (they change nothing of this run)
+                translate(a, work, log)
+                runner = build(a, work, log)
             if not a.no_tune:
                 tune(a, work, runner, log)
             shutil.rmtree(work / 'last', ignore_errors=True)

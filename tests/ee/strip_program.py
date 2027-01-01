@@ -6,7 +6,7 @@ each vertex.
 For wii/tools/explore.py, which has to find that GX can move such vertices itself (wii/tools/vu_strips.py). One strip is seen in
 perspective with a vertex out of the GS's range and a gap in it, one is flat (W the same everywhere), and one is seen from
 behind, so that nothing of it is drawn. The vertices of a fourth are bent first, by another VU1 program that is called with them:
-each by one or two joints' matrices and their weights. No game data.
+each by one or two joints' matrices and their weights. A program in its memory is never sent. No game data.
 """
 import math
 import struct
@@ -152,6 +152,13 @@ upload += strip(9, [(40.0, 0.0, 0.0, 2048.0), (0.0, 30.0, 0.0, 1960.0), (0.0, 0.
 upload += [0x10000000]
 upload += [0] * (-len(upload) % 4)
 
+# one that is never sent: what a later scene of a game would bring. Only a look through the memory finds it.
+later = [0, 0x4A000000 | 8 << 16 | 200]
+for pair in [(iaddiu(1, 0, 7), NOPU), (iaddiu(2, 0, 9), NOPU), (ior(3, 1, 2), NOPU), (isw(X, 3, 0, 1000), NOPU), (NOPL, NOPU), (NOPL, NOPU), (NOPL, NOPU | EBIT), (NOPL, NOPU)]:
+    later += pair
+later += [0x14000000 | 200, 0, 0, 0]
+later += [0] * (-len(later) % 4)
+
 texels = [0x80000000 | (0xFF if (x ^ y) & 4 else 0x60) * 0x010101 for y in range(16) for x in range(16)]
 setup = [ad(0x4C, 10 << 16), ad(0x40, 639 << 16 | 447 << 48), ad(0x18, (2048 - 320) << 4 | (2048 - 224) << 36), ad(0x46, 1), ad(0x47, 1 << 16 | 1 << 17),
          ad(0x4E, 0x100 | 1 << 24), ad(0x1A, 1), ad(0x14, 1 << 5 | 1 << 6), ad(0x08, 0), ad(0x42, 0x44),
@@ -173,7 +180,7 @@ def li(rt, v): return [lui(rt, v >> 16), ori(rt, rt, v)]
 
 data, at = bytearray(), {}
 display = [0xFF21, 1, 10 << 9, 3 << 23 | 2559 << 32 | 447 << 44]
-for name, blob in (('gif', struct.pack(f'<{len(gif)}I', *gif)), ('vif', struct.pack(f'<{len(upload)}I', *upload)), ('display', struct.pack('<4Q', *display))):
+for name, blob in (('gif', struct.pack(f'<{len(gif)}I', *gif)), ('vif', struct.pack(f'<{len(upload)}I', *upload)), ('later', struct.pack(f'<{len(later)}I', *later)), ('display', struct.pack('<4Q', *display))):
     at[name] = DATA + len(data), len(blob) // 16
     data += blob
 

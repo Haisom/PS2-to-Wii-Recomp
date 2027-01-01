@@ -118,6 +118,13 @@ the choices in `launcher.txt` in the title's folder (`sound`, `every_frame`, `di
 with a GameCube controller, a Wii Remote (sideways, or upright with a Nunchuk) or a Classic Controller. Options in
 `config.txt` win over it, and `--no-launcher` or `--net` leaves it out. HOME goes back to the loader's caller. A run that crashes shows a report and writes it to the card.
 
+## Vector programs no run has sent
+
+A scene that was not played sends programs nobody recorded, and the interpreter that then runs them is the slowest thing in the
+runner. `explore.py` looks through the memory its run left for more of them (`tools/vu_static.py`) and translates those too
+(`vurecomp --vu1-unseen`), into files the Wii's build makes small and puts in MEM2. They change nothing of a run that does not
+send them. What a game loads later than the run went, or keeps packed, is not found: `explore.py` then needs a run that reaches it.
+
 ## Vertices on the GPU
 
 A PS2 game moves and lights its vertices on vector unit 1, which is the processor's work here. Where a program does no more
