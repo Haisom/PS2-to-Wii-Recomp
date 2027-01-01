@@ -545,6 +545,36 @@ static void p_su_scale(void) {
     draw(&s);
 }
 
+// a lit COLOR0 (light 0, the clamped dot product, material and ambient the registers') whose normal (F32) is read by
+// index from an array at `array` of `stride` bytes; `nrm_mode` the descriptor's normal (1 direct, 3 INDEX16)
+static void lit_draw(uint32_t nrm_mode, uint32_t array, uint32_t stride, uint32_t chan) {
+    St s = base();
+
+    s.vcd_lo = 1u << 9 | nrm_mode << 11 | 1u << 13;
+    s.vat_a |= 4u << 10; // (the normal's F32)
+    s.xf_in = 1u | 1u << 2 | 1u << 4;
+    s.vertex_bytes = 24u + (nrm_mode == 1u ? 12u : 2u);
+    state(&s);
+    cp(0xA1, array);
+    cp(0xB1, stride);
+    xf(0x100E, chan);
+    draw(&s);
+}
+#define LIT_CHAN (1u << 1 | 1u << 2 | 2u << 7) // (lit, light 0, GX_DF_CLAMP; material and ambient GX_SRC_REG)
+
+static void p_chan_vtx_nocolor(void) {
+    St s = base();
+    s.vcd_lo = 1u << 9; // (no colour sent: XF's count 0)
+    s.xf_in = 1u << 4;
+    s.vertex_bytes = 20;
+    state(&s);
+    xf(0x100E, 1u); // (COLOR0's material the vertex's colour)
+    draw(&s);
+}
+static void p_lit_nrm_rows(void) {
+    lit_draw(3u, 0x00200014u, 32u, LIT_CHAN); // (dynarrays' rows: position, coordinates, normal at +20 of 32 bytes)
+}
+
 typedef struct {
     unsigned rule;
     void (*plant)(void);
@@ -616,6 +646,8 @@ static const Plant k_plants[] = {
     {WL_GXR_TEX_MASKED, p_tex_masked, 0},
     {WL_GXR_TEX_UNFLUSHED, p_tex_unflushed, 0},
     {WL_GXR_SU_SCALE, p_su_scale, 0},
+    {WL_GXR_CHAN_VTX_NOCOLOR, p_chan_vtx_nocolor, 0},
+    {WL_GXR_LIT_NRM_ROWS, p_lit_nrm_rows, 0},
 };
 
 static WlGxRules g_r;
@@ -660,7 +692,7 @@ TEST legal_stream_breaks_nothing(void) {
 }
 
 // wl_gx_begin_frame's stream for a frame that clears (gx_wii.c): the clear is a display copy, where a frame begins
-// for the rules, so the frame's invalidations are sent after it as well as before. A console boot sent them before it
+// for the rules, so the frame's invalidations are sent after it as well as before. Card 33's boot sent them before it
 // alone (draw 5 frame 1: frame-vtx-inval; GX.pdf E.3.2 p184); its frame-tex-inval was hidden by a texture copy's
 // invalidation. Then a frame that does not clear.
 static void begin_frame_stream(const St *s, bool inval_after_clear) {
@@ -692,7 +724,7 @@ TEST frame_invalidations_after_the_clearing_copy(void) {
     feed_all();
     ASSERT_EQ(2u, g_r.count[WL_GXR_FRAME_VTX_INVAL]);
     ASSERT_EQ(2u, g_r.count[WL_GXR_FRAME_TEX_INVAL]);
-    ASSERT_EQ(1u, g_r.cases[WL_GXR_FRAME_VTX_INVAL][0].frame); // (the console's "frame 1")
+    ASSERT_EQ(1u, g_r.cases[WL_GXR_FRAME_VTX_INVAL][0].frame); // (card 33's "frame 1")
     g_n = 0;
     begin_frame_stream(&s, true);
     feed_all();
@@ -703,7 +735,7 @@ TEST frame_invalidations_after_the_clearing_copy(void) {
 }
 
 // The coordinates' scale follows the map's size as GXBegin sends it, a flush after a load clears the hazard, the
-// imask's as GXTexModeSync's (the console's maps that kept their old texture: gx_direct_wii.c)
+// imask's as GXTexModeSync's (card 34's maps that kept their old texture: gx_direct_wii.c)
 TEST texture_state_after_a_load(void) {
     St s = base();
 
@@ -741,7 +773,7 @@ TEST every_rule_has_a_plant(void) {
     for (i = 0; i < sizeof k_plants / sizeof k_plants[0]; i++) {
         covered |= R(k_plants[i].rule);
     }
-    ASSERT_EQ((R(WL_GXR_COUNT) - 1u), covered);
+    ASSERT_EQ(WL_GXR_COUNT >= 64 ? ~(uint64_t)0 : (R(WL_GXR_COUNT % 64) - 1u), covered);
     PASS();
 }
 
@@ -772,6 +804,65 @@ TEST each_plant_found(void) {
                            (unsigned)g_r.cases[p->rule][0].at);
             FAILm(why);
         }
+    }
+    PASS();
+}
+
+// dynlit: a lit channel's normal read by index from rows (the per-frame arrays' rows: +20 of 32 bytes; or 32-byte
+// aligned rows of 32) breaks lit-nrm-rows, from a column of its own (12 bytes a vertex, aligned: the static arrays')
+// or sent direct does not, nor rows read by an unlit channel; a lit channel's ambient the vertex's colour with none
+// sent breaks chan-vtx-nocolor, the register's not, nor a channel past XF's count
+TEST lit_normal_rows_and_channel_sources(void) {
+    static const struct {
+        uint32_t mode, array, stride, chan;
+        bool rows;
+    } k[] = {
+        {3u, 0x00200014u, 32u, LIT_CHAN, true},  {3u, 0x00200000u, 32u, LIT_CHAN, true},
+        {3u, 0x00200000u, 12u, LIT_CHAN, false}, {1u, 0x00200014u, 32u, LIT_CHAN, false},
+        {3u, 0x00200014u, 32u, 0u, false},
+    };
+    char text[256];
+    unsigned i;
+
+    for (i = 0; i < sizeof k / sizeof k[0]; i++) {
+        g_n = 0;
+        lit_draw(k[i].mode, k[i].array, k[i].stride, k[i].chan);
+        feed_all();
+        wl_gx_rules_counts_text(&g_r, text, sizeof text);
+        ASSERT_EQm(text, k[i].rows ? 1u : 0u, g_r.count[WL_GXR_LIT_NRM_ROWS]);
+        // (a note, WL_GXR_NOTES: counted and kept, not broken)
+        ASSERT_EQm(text, 0u, wl_gx_rules_broken(&g_r));
+        ASSERT_EQm(text, 0u, g_r.broken_draws);
+        ASSERT_EQm(text, k[i].rows ? 1u : 0u, wl_gx_rules_noted(&g_r));
+        ASSERT_EQm(text, k[i].rows ? 1u : 0u, g_r.noted_draws);
+        wl_gx_rules_notes_text(&g_r, text, sizeof text);
+        ASSERT_STR_EQ(k[i].rows ? "lit-nrm-rows 1" : "none", text);
+        wl_gx_rules_counts_text(&g_r, text, sizeof text);
+        ASSERT_STR_EQ("none", text);
+    }
+    g_n = 0;
+    lit_draw(1u, 0, 0, LIT_CHAN | 1u << 6); // (the ambient the vertex's: colour 0 is sent)
+    feed_all();
+    ASSERT_EQ(0u, wl_gx_rules_broken(&g_r));
+    {
+        St s = base();
+
+        g_n = 0;
+        s.vcd_lo = 1u << 9;
+        s.xf_in = 1u << 4;
+        s.vertex_bytes = 20;
+        state(&s);
+        xf(0x100E, LIT_CHAN | 1u << 6); // (lit, its ambient the vertex's colour, none sent)
+        xf(0x100F, 1u);                // (COLOR1's material the vertex's: past XF's one channel, not rasterized)
+        draw(&s);
+        xf(0x100E, LIT_CHAN);
+        draw(&s);
+        feed_all();
+        ASSERT_EQ(1u, g_r.count[WL_GXR_CHAN_VTX_NOCOLOR]);
+        ASSERT_EQ(0u, g_r.cases[WL_GXR_CHAN_VTX_NOCOLOR][0].draw);
+        ASSERT_EQ(1u, wl_gx_rules_broken(&g_r));
+        ASSERT_EQ(1u, g_r.broken_draws);
+        ASSERT_EQ(0u, wl_gx_rules_noted(&g_r));
     }
     PASS();
 }
@@ -856,6 +947,55 @@ TEST unknown_size_stops_the_feed(void) {
     PASS();
 }
 
+// a display list's commands are checked where its call stands: a primitive that breaks a rule inside one is found,
+// and the commands after the call are read in step
+static const uint8_t *g_list;
+static uint32_t g_list_bytes;
+static const uint8_t *test_list(uint32_t address, uint32_t bytes) {
+    return address == 0x10000000u && bytes == g_list_bytes ? g_list : NULL;
+}
+TEST lists_followed(void) {
+    static uint8_t list[64];
+    St s = base();
+    uint32_t i;
+
+    s.vcd_lo = 1u | 3u << 9; // (p_mtxidx_only's vertex)
+    s.vcd_hi = 0;
+    s.xf_in = 0;
+    s.xf_texgen0 = 1u << 2;
+    s.array0 = true;
+    s.array0_base = 0x200000;
+    s.array0_stride = 12;
+    s.vertex_bytes = 3;
+    for (i = 0; i < 2u; i++) {
+        uint32_t at;
+
+        g_n = 0;
+        state(&s);
+        at = g_n;
+        draw(&s);
+        g_list_bytes = g_n - at;
+        ASSERT(g_list_bytes <= sizeof list);
+        memcpy(list, g_b + at, g_list_bytes);
+        g_n = at;
+        put8(0x40);
+        put32(0x10000000u);
+        put32(g_list_bytes);
+        bp(0x40, s.zmode);
+        g_list = list;
+        wl_gx_rules_init(&g_r);
+        g_r.log = false;
+        g_r.list = i == 0 ? test_list : NULL;
+        ASSERT_EQ(g_n, wl_gx_rules_feed(&g_r, g_b, g_n, 0));
+        ASSERT(g_r.in_step);
+        ASSERT_EQ(i == 0 ? 1u : 0u, g_r.lists);
+        ASSERT_EQ(i, g_r.calls);
+        ASSERT_EQ(i == 0 ? 1u : 0u, g_r.primitives);
+        ASSERT_EQ(i == 0 ? 1u : 0u, g_r.count[WL_GXR_MTXIDX_ONLY]);
+    }
+    PASS();
+}
+
 // tmem-alias: another texture made where one was read is legal once the texture cache is invalidated between
 // (GX.pdf 8.7 p83), and the same texture read again is one image; a map larger than its region is counted, not a rule
 TEST tmem_alias_after_invalidation_and_region_short(void) {
@@ -887,9 +1027,11 @@ SUITE(gx_rules) {
     RUN_TEST(every_rule_has_a_plant);
     RUN_TEST(each_plant_found);
     RUN_TEST(draw_rules_count_draws);
+    RUN_TEST(lit_normal_rows_and_channel_sources);
     RUN_TEST(cut_across_feeds);
     RUN_TEST(bp_mask_applies_to_next_write);
     RUN_TEST(unknown_size_stops_the_feed);
+    RUN_TEST(lists_followed);
 }
 
 GREATEST_MAIN_DEFS();

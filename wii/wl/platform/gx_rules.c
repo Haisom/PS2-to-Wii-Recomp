@@ -15,6 +15,7 @@
 
 #define TAG "GXRULES"
 #define RULE(rule) ((uint64_t)1 << (rule))
+_Static_assert(WL_GXR_COUNT <= 64, "a WlGxRule a bit of a uint64_t");
 #define HALF_BANK 0x80000u // TMEM's low bank: 0 .. 512K; the high bank (TLUTs) 512K .. 1M
 #define TMEM_BYTES 0x100000u
 
@@ -49,7 +50,7 @@ const char *wl_gx_rule_name(unsigned rule) {
         "tex-aniso",     "tmem-size",      "tmem-bank",      "tmem-overlap",    "tmem-tlut",      "tlut-align",
         "tlut-stomped",  "copy-odd",       "copy-efb",       "copy-format",     "copy-stride",    "copy-clear-update",
         "copy-pixsync",  "copy-tmem-stale", "frame-vtx-inval", "frame-tex-inval", "tmem-alias",
-        "tex-masked",    "tex-unflushed",  "su-scale",
+        "tex-masked",    "tex-unflushed",  "su-scale",        "chan-vtx-nocolor", "lit-nrm-rows",
     };
 
     return rule < WL_GXR_COUNT ? names[rule] : "?";
@@ -119,6 +120,9 @@ const char *wl_gx_rule_source(unsigned rule) {
         "GX.pdf App. C.4 p171 (a register's whole word); man GXSetCoPlanar (the mask: the next BP write only)",
         "man GXState (texture flush issue), GXTexModeSync; GX.pdf 8.8 p83 (a hazard counted: card 34)",
         "GX.pdf App. C.4 p171 (the coordinates scaled to the texture they look up), C.4.8-9 p174",
+        "man GXSetChanCtrl, GXSetVtxDesc (a channel's colour from the vertex: the vertex sends it; XF takes colours by "
+        "count); W070",
+        "xiwl's console runs c31-c36 (xi-on-anything's chick: lit from per-frame rows, wrong on a Wii, Dolphin right)",
     };
 
     return rule < WL_GXR_COUNT ? sources[rule] : "?";
@@ -128,8 +132,11 @@ const char *wl_gx_rule_source(unsigned rule) {
 
 static void hit(WlGxRules *r, unsigned rule, uint32_t at, uint32_t reg, uint32_t value) {
     uint32_t k = r->count[rule]++;
+    const bool note = (WL_GXR_NOTES & RULE(rule)) != 0;
 
-    wl_fault_note(WL_FAULT_GX_RULE, rule, 0u, wl_gx_rule_name(rule)); // (fault_note.h: the flight recorder's)
+    if (!note) {
+        wl_fault_note(WL_FAULT_GX_RULE, rule, 0u, wl_gx_rule_name(rule)); // (fault_note.h: the flight recorder's)
+    }
 
     if (k < WL_GX_RULES_LOGGED) {
         WlGxRuleCase *c = &r->cases[rule][k];
@@ -141,7 +148,11 @@ static void hit(WlGxRules *r, unsigned rule, uint32_t at, uint32_t reg, uint32_t
         c->at = r->address + at;
         c->reg = reg;
         c->value = value;
-        if (r->log) {
+        if (r->log && note) {
+            WL_LOG_I(TAG, "note %s: draw %u frame %u (FIFO %08x): %s %02x = %08x; %s", wl_gx_rule_name(rule),
+                     (unsigned)c->draw, (unsigned)c->frame, (unsigned)c->at, spaces[space < 5u ? space : 0u],
+                     (unsigned)(reg & 0xFFFFu), (unsigned)value, wl_gx_rule_source(rule));
+        } else if (r->log) {
             WL_LOG_E(TAG, "%s: draw %u frame %u (FIFO %08x): %s %02x = %08x; %s", wl_gx_rule_name(rule),
                      (unsigned)c->draw, (unsigned)c->frame, (unsigned)c->at, spaces[space < 5u ? space : 0u],
                      (unsigned)(reg & 0xFFFFu), (unsigned)value, wl_gx_rule_source(rule));
@@ -149,17 +160,17 @@ static void hit(WlGxRules *r, unsigned rule, uint32_t at, uint32_t reg, uint32_t
     }
 }
 
-uint32_t wl_gx_rules_broken(const WlGxRules *r) {
+static uint32_t rules_sum(const WlGxRules *r, bool notes) {
     uint32_t n = 0;
     unsigned rule;
 
     for (rule = 0; rule < WL_GXR_COUNT; rule++) {
-        n += r->count[rule];
+        n += ((WL_GXR_NOTES & RULE(rule)) != 0) == notes ? r->count[rule] : 0u;
     }
     return n;
 }
 
-void wl_gx_rules_counts_text(const WlGxRules *r, char *out, unsigned size) {
+static void rules_text(const WlGxRules *r, bool notes, char *out, unsigned size) {
     unsigned rule, n = 0;
 
     if (size == 0) {
@@ -169,7 +180,7 @@ void wl_gx_rules_counts_text(const WlGxRules *r, char *out, unsigned size) {
     for (rule = 0; rule < WL_GXR_COUNT; rule++) {
         int m;
 
-        if (r->count[rule] == 0) {
+        if (r->count[rule] == 0 || ((WL_GXR_NOTES & RULE(rule)) != 0) != notes) {
             continue;
         }
         m = snprintf(out + n, size - n, "%s%s %u", n != 0 ? ", " : "", wl_gx_rule_name(rule), (unsigned)r->count[rule]);
@@ -181,6 +192,22 @@ void wl_gx_rules_counts_text(const WlGxRules *r, char *out, unsigned size) {
     if (n == 0) {
         (void)snprintf(out, size, "none");
     }
+}
+
+uint32_t wl_gx_rules_broken(const WlGxRules *r) {
+    return rules_sum(r, false);
+}
+
+void wl_gx_rules_counts_text(const WlGxRules *r, char *out, unsigned size) {
+    rules_text(r, false, out, size);
+}
+
+uint32_t wl_gx_rules_noted(const WlGxRules *r) {
+    return rules_sum(r, true);
+}
+
+void wl_gx_rules_notes_text(const WlGxRules *r, char *out, unsigned size) {
+    rules_text(r, true, out, size);
 }
 
 // ---- registers -----------------------------------------------------------------------------------------------
@@ -312,6 +339,30 @@ static void vertex_state(WlGxRules *r, unsigned format) {
         }
         if (((r->stride_known >> n) & 1u) && r->stride[n] != 0 && element[n] != 0 && r->stride[n] < element[n]) {
             vertex_rule(r, WL_GXR_ARRAY_STRIDE, (uint32_t)WL_GXR_SPACE_CP << 16 | (0xB0u + n), r->stride[n]);
+        }
+    }
+    // the channels GX rasterizes (XF 0x1009) against what the vertex sends: a material (any channel's) or ambient (a
+    // lit one's) the vertex's colour (XF 0x100E + n: COLOR0, COLOR1, ALPHA0, ALPHA1; bit 0 the material's source, bit
+    // 1 lighting, bit 6 the ambient's source) with no such colour in XF's count (0x1008: colours by count); a lit one
+    // whose normal the descriptor reads by index (CP 0x50 bits 11-12) from an array not its own (CP 0xA1, 0xB1)
+    if (s->xf_colors_known) {
+        const uint32_t chans = s->xf_colors & 3u;
+
+        for (n = 0; n < 4u; n++) {
+            const uint32_t v = s->xf_chan[n], ch = n & 1u, reg = (uint32_t)WL_GXR_SPACE_XF << 16 | (0x100Eu + n);
+            const bool lit = (v >> 1) & 1u;
+
+            if (ch >= chans || !((s->xf_chan_known >> n) & 1u)) {
+                continue;
+            }
+            if (s->xf_in_known && (s->xf_in & 3u) <= ch && ((v & 1u) || (lit && ((v >> 6) & 1u)))) {
+                vertex_rule(r, WL_GXR_CHAN_VTX_NOCOLOR, reg, v);
+            }
+            if (lit && lo_known && ((lo >> 11) & 3u) >= 2u &&
+                ((((r->stride_known >> 1) & 1u) && element[1] != 0 && r->stride[1] != element[1]) ||
+                 (((r->array_known >> 1) & 1u) && (r->array[1] & 31u) != 0))) {
+                vertex_rule(r, WL_GXR_LIT_NRM_ROWS, (uint32_t)WL_GXR_SPACE_CP << 16 | 0xA1u, r->array[1]);
+            }
         }
     }
     // the matrix indices' two copies
@@ -1094,11 +1145,25 @@ static void primitive(WlGxRules *r, const WlGxCmd *c, uint32_t at) {
         draw_hit(r, &seen, WL_GXR_TEX_UNFLUSHED, at, bp_reg(rule), r->bp[rule]);
     }
     r->tex_unflushed = 0;
-    r->broken_draws += seen != 0 ? 1u : 0u;
+    r->broken_draws += (seen & ~WL_GXR_NOTES) != 0 ? 1u : 0u;
+    r->noted_draws += (seen & WL_GXR_NOTES) != 0 ? 1u : 0u;
     r->primitives++;
 }
 
 // ---- the feed ------------------------------------------------------------------------------------------------
+
+static void follow_list(WlGxRules *r, const WlGxCmd *c, uint32_t address) {
+    const uint8_t *p = r->list != NULL ? r->list(c->reg, c->value) : NULL;
+
+    if (p == NULL) {
+        r->calls++;
+        return;
+    }
+    r->lists++;
+    wl_gx_rules_feed(r, p, c->value, c->reg);
+    r->skip = 0; // (a list ends where its call says)
+    r->address = address;
+}
 
 uint32_t wl_gx_rules_feed(WlGxRules *r, const uint8_t *b, uint32_t n, uint32_t address) {
     uint32_t at = 0, got, bit;
@@ -1160,12 +1225,14 @@ uint32_t wl_gx_rules_feed(WlGxRules *r, const uint8_t *b, uint32_t n, uint32_t a
             r->vertex_dirty = true;
             break;
         case WL_GX_CMD_XF:
-            if (c.reg <= 0x1019u && c.reg + c.count > 0x1018u) {
+            // (the matrix indices; the input counts, channel count and channel controls: chan-vtx-nocolor's,
+            // lit-nrm-rows')
+            if ((c.reg <= 0x1019u && c.reg + c.count > 0x1018u) || (c.reg <= 0x1011u && c.reg + c.count > 0x1008u)) {
                 r->vertex_dirty = true;
             }
             break;
         case WL_GX_CMD_INVAL_VC: r->frame_vtx_inval = true; break;
-        case WL_GX_CMD_CALL: r->calls++; break; // (a display list: not followed)
+        case WL_GX_CMD_CALL: follow_list(r, &c, address); break;
         case WL_GX_CMD_PRIMITIVE: primitive(r, &c, at); break;
         default: break;
         }

@@ -98,8 +98,21 @@ typedef enum {
     WL_GXR_TEX_MASKED,    // a texture, coordinate scale, TLUT load or invalidation register written under a BP mask
     WL_GXR_TEX_UNFLUSHED, // a draw reads a map written since the last primitive with no texture flush after the write
     WL_GXR_SU_SCALE,      // a coordinate's scale (SU_TS0/1) not the size of the map its stage reads
+    // the channels at a primitive (XF 0x100E-0x1011 for each channel below XF 0x1009's count)
+    WL_GXR_CHAN_VTX_NOCOLOR, // a channel's material, or a lit one's ambient, the vertex's colour, which it does not send
+    // a lit channel whose normal is read by index from an array not its own (a stride other than the normal's bytes, or
+    // a base not 32-byte aligned: interleaved rows). Not an SDK rule: the console's GX-lit draws of xiwl's per-frame
+    // rows (normal at +20 of 32-byte rows) drew wrong colours on a Wii (runs c31-c36), Dolphin right; the static
+    // arrays' normal columns (12 bytes, aligned) right on both. A note (WL_GXR_NOTES), not a broken rule: the test title's
+    // skinned GX-lit draws read their normals from rows too, the mechanism not settled
+    WL_GXR_LIT_NRM_ROWS,
     WL_GXR_COUNT
 } WlGxRule;
+
+// The notes: rules counted, logged and kept like the others but not broken (no SDK rule says so; what the console
+// showed, its cause not settled): left out of wl_gx_rules_broken, broken_draws and the fault recorder, listed by
+// wl_gx_rules_notes_text
+#define WL_GXR_NOTES ((uint64_t)1 << WL_GXR_LIT_NRM_ROWS)
 
 #define WL_GX_RULES_LOGGED 3u // cases of each rule logged and kept
 #define WL_GX_RULES_COPIES 8u // texture copies remembered until synced and invalidated
@@ -188,12 +201,16 @@ typedef struct WlGxRules {
     // counts
     uint64_t commands, bytes;
     uint32_t primitives, frames, broken_draws, unknown_size, calls, feeds;
+    uint32_t noted_draws; // the draws a note (WL_GXR_NOTES) counted, broken or not
     // not rules: draws reading a map whose level 0 is larger than its cache region (legal, the region a cache:
     // GX.pdf 8.6.2 p75; slower), and images tmem-alias could not keep (its table full until an invalidation)
     uint32_t region_short_draws, images_lost;
     uint32_t count[WL_GXR_COUNT];
     WlGxRuleCase cases[WL_GXR_COUNT][WL_GX_RULES_LOGGED];
     bool log; // log each rule's first cases as they come (else only kept)
+    // a display list's bytes at the address its call names (NULL: not known, the list not followed)
+    const uint8_t *(*list)(uint32_t address, uint32_t bytes);
+    uint32_t lists; // calls followed
 } WlGxRules;
 
 void wl_gx_rules_init(WlGxRules *r);
@@ -207,9 +224,12 @@ uint32_t wl_gx_rules_feed(WlGxRules *r, const uint8_t *b, uint32_t n, uint32_t a
 // A rule's short name and its source (document, section, page; the SDK verifier's warning).
 const char *wl_gx_rule_name(unsigned rule);
 const char *wl_gx_rule_source(unsigned rule);
-// The rules broken in all (draws or commands), and the counts as one line ("name count ...") of at most
-// size - 1 characters.
+// The rules broken in all (draws or commands), and their counts as one line ("name count ...") of at most
+// size - 1 characters; the notes' (WL_GXR_NOTES) in all and their counts the same way. Each line is "none" if
+// there are none.
 uint32_t wl_gx_rules_broken(const WlGxRules *r);
 void wl_gx_rules_counts_text(const WlGxRules *r, char *out, unsigned size);
+uint32_t wl_gx_rules_noted(const WlGxRules *r);
+void wl_gx_rules_notes_text(const WlGxRules *r, char *out, unsigned size);
 
 #endif

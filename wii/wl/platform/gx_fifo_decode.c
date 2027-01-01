@@ -156,6 +156,9 @@ static uint32_t xf_write(WlGxDecode *s, uint32_t address, uint32_t v) {
         s->xf_colors = v;
         s->xf_colors_known = true;
         rules |= (v & 3u) > 2u ? WL_GX_RULE_COUNTS : 0u;
+    } else if (address >= 0x100Eu && address < 0x1012u) {
+        s->xf_chan[address - 0x100Eu] = v;
+        s->xf_chan_known |= (uint8_t)(1u << (address - 0x100Eu));
     } else if (address == 0x1012u) {
         s->xf_dualtex = v;
         s->xf_dualtex_known = true;

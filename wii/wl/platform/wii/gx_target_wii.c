@@ -303,7 +303,11 @@ static void quad(float x0, float y0, float x1, float y1, const GXColor *colour, 
     matrix[2][2] = 1.0f;
     matrix[3][3] = 1.0f;
     GX_LoadProjectionMtx(matrix, GX_ORTHOGRAPHIC);
-    GX_SetViewport(0.0f, 0.0f, (f32)back_w, (f32)back_h, 0.0f, 1.0f);
+    // (the depth by the viewport's range, near = far = depth: GX writes depth * 0xFFFFFF whatever the vertices' z,
+    // and the vertices sit at clip z -0.5, inside the clip volume. At depth - 1 a depth of 1 put the quad on GX's
+    // far clip plane, clip z 0, which a console discards (Dolphin draws it): a colour-and-depth clear at depth 1
+    // never drew. Found on a Wii by xi-on-anything)
+    GX_SetViewport(0.0f, 0.0f, (f32)back_w, (f32)back_h, depth, depth);
     GX_SetBlendMode(GX_BM_NONE, GX_BL_ONE, GX_BL_ZERO, GX_LO_CLEAR);
     GX_SetAlphaCompare(GX_ALWAYS, 0, GX_AOP_AND, GX_ALWAYS, 0);
     GX_SetCullMode(GX_CULL_NONE);
@@ -373,7 +377,7 @@ static void quad(float x0, float y0, float x1, float y1, const GXColor *colour, 
     wl_gx_wii_hang_event('Q', (textured ? 1u : 0u) | (z_texture ? 2u : 0u), back_w << 16 | back_h);
     GX_Begin(GX_QUADS, GX_VTXFMT0, 4);
     for (int corner = 0; corner < 4; corner++) {
-        GX_Position3f32(x0 + (x1 - x0) * corners[corner][0], y0 + (y1 - y0) * corners[corner][1], depth - 1.0f);
+        GX_Position3f32(x0 + (x1 - x0) * corners[corner][0], y0 + (y1 - y0) * corners[corner][1], -0.5f);
         if (textured) {
             GX_TexCoord2f32(corners[corner][0], corners[corner][1]);
         }

@@ -66,6 +66,9 @@ typedef struct WlGxDecode {
     uint32_t xf_matidx[2], xf_in, xf_colors, xf_dualtex, xf_texgens, xf_texgen[8], xf_post[8];
     uint8_t xf_matidx_known;
     uint8_t xf_texgen_known, xf_post_known;
+    // XF's channel controls (0x100E COLOR0, 0x100F COLOR1, 0x1010 ALPHA0, 0x1011 ALPHA1), bit n of xf_chan_known
+    uint32_t xf_chan[4];
+    uint8_t xf_chan_known;
     bool xf_in_known, xf_colors_known, xf_dualtex_known, xf_texgens_known;
     // BP's generation mode (register 0x00)
     uint32_t genmode;

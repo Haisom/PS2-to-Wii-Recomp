@@ -203,7 +203,7 @@ TEST put_the_back_buffer_back_through_a_z_texture(void) {
            "GX_SetColorUpdate 1", "GX_SetAlphaUpdate 1", "GX_SetZMode 1 7 1",
            // the quad over the part parked: orthographic over the back buffer's pixels, depth from the Z
            // texture, replaced at the end
-           "GX_LoadProjectionMtx ortho 0.003125 -1 -0.00416667 1 1 0 1", "GX_SetViewport 0 0 640 480 0 1",
+           "GX_LoadProjectionMtx ortho 0.003125 -1 -0.00416667 1 1 0 1", "GX_SetViewport 0 0 640 480 0 0",
            "GX_SetBlendMode 0 1 0 0", "GX_SetAlphaCompare 7 0 0 7 0", "GX_SetCullMode 0", "GX_SetDither 0",
            "GX_SetNumIndStages 0", "GX_SetTevDirect 0", "GX_SetTevDirect 1", "GX_SetNumChans 0",
            "GX_SetNumTevStages 2", "GX_SetNumTexGens 1",
@@ -218,10 +218,10 @@ TEST put_the_back_buffer_back_through_a_z_texture(void) {
            "GX_SetVtxDesc 9 1", "GX_SetVtxAttrFmt 0 9 1 4 0",
            "GX_SetVtxDesc 13 1", "GX_SetVtxAttrFmt 0 13 1 4 0", "GX_SetTexCoordGen 0 1 4 60",
            "GX_TexModeSync", "GX_Begin 0x80 0 4",
-           "GX_Position3f32 0 0 -1", "GX_TexCoord2f32 0 0",
-           "GX_Position3f32 64 0 -1", "GX_TexCoord2f32 1 0",
-           "GX_Position3f32 64 64 -1", "GX_TexCoord2f32 1 1",
-           "GX_Position3f32 0 64 -1", "GX_TexCoord2f32 0 1",
+           "GX_Position3f32 0 0 -0.5", "GX_TexCoord2f32 0 0",
+           "GX_Position3f32 64 0 -0.5", "GX_TexCoord2f32 1 0",
+           "GX_Position3f32 64 64 -0.5", "GX_TexCoord2f32 1 1",
+           "GX_Position3f32 0 64 -0.5", "GX_TexCoord2f32 0 1",
            "GX_End", "GX_SetZTexture 0 0x11 0", "GX_SetZCompLoc 1", "GX_SetDither 1", "wl_gx_invalidate_shadow");
     ASSERT(g_shadow > shadows);
     PASS();
@@ -284,7 +284,7 @@ TEST squeeze_the_finished_picture_into_the_middle(void) {
            "GX_CopyTex PC 1", "GX_PixModeSync", "copy_filter display", "GX_InvalidateTexAll",
            "GX_InitTexObj PC 640 480 0x6 0 0 0", "GX_InitTexObjFilterMode 1 1", "GX_LoadTexObj PC 0",
            "GX_SetScissor 0 0 640 480", "GX_SetZMode 0 7 0",
-           "GX_LoadProjectionMtx ortho 0.003125 -1 -0.00416667 1 1 0 1", "GX_SetViewport 0 0 640 480 0 1",
+           "GX_LoadProjectionMtx ortho 0.003125 -1 -0.00416667 1 1 0 1", "GX_SetViewport 0 0 640 480 0 0",
            "GX_SetBlendMode 0 1 0 0", "GX_SetAlphaCompare 7 0 0 7 0", "GX_SetCullMode 0", "GX_SetDither 0",
            "GX_SetNumIndStages 0", "GX_SetTevDirect 0", "GX_SetTevDirect 1", "GX_SetNumChans 0",
            "GX_SetNumTevStages 1", "GX_SetNumTexGens 1",
@@ -295,10 +295,10 @@ TEST squeeze_the_finished_picture_into_the_middle(void) {
            "GX_SetVtxDesc 9 1", "GX_SetVtxAttrFmt 0 9 1 4 0",
            "GX_SetVtxDesc 13 1", "GX_SetVtxAttrFmt 0 13 1 4 0", "GX_SetTexCoordGen 0 1 4 60",
            "GX_TexModeSync", "GX_Begin 0x80 0 4",
-           "GX_Position3f32 80 0 -1", "GX_TexCoord2f32 0 0",
-           "GX_Position3f32 560 0 -1", "GX_TexCoord2f32 1 0",
-           "GX_Position3f32 560 480 -1", "GX_TexCoord2f32 1 1",
-           "GX_Position3f32 80 480 -1", "GX_TexCoord2f32 0 1",
+           "GX_Position3f32 80 0 -0.5", "GX_TexCoord2f32 0 0",
+           "GX_Position3f32 560 0 -0.5", "GX_TexCoord2f32 1 0",
+           "GX_Position3f32 560 480 -0.5", "GX_TexCoord2f32 1 1",
+           "GX_Position3f32 80 480 -0.5", "GX_TexCoord2f32 0 1",
            "GX_End", "GX_SetDither 1", "wl_gx_invalidate_shadow");
     PASS();
 }
@@ -308,7 +308,7 @@ TEST clear_quad_colour_and_depth(void) {
     unsigned from = g_gx_stub_log_count;
     wl_gx_target_clear(true, true, 0xFF804020u, 0.5f, 10, 20, 100, 50);
     EXPECT(from, "GX_SetColorUpdate 1", "GX_SetAlphaUpdate 1", "GX_SetZMode 1 7 1", "GX_SetZCompLoc 1",
-           "GX_LoadProjectionMtx ortho 0.003125 -1 -0.00416667 1 1 0 1", "GX_SetViewport 0 0 640 480 0 1",
+           "GX_LoadProjectionMtx ortho 0.003125 -1 -0.00416667 1 1 0 1", "GX_SetViewport 0 0 640 480 0.5 0.5",
            "GX_SetBlendMode 0 1 0 0", "GX_SetAlphaCompare 7 0 0 7 0", "GX_SetCullMode 0", "GX_SetDither 0",
            "GX_SetNumIndStages 0", "GX_SetTevDirect 0", "GX_SetTevDirect 1", "GX_SetNumChans 1",
            "GX_SetChanCtrl 4 0 0 0 0 0 2", "GX_SetNumTevStages 1", "GX_SetNumTexGens 0",
