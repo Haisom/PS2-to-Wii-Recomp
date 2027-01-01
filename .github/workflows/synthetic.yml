@@ -22,6 +22,27 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Verify license inventory, credits and distribution notices
+        run: |
+          cat >> "$GITHUB_STEP_SUMMARY" <<'SUMMARY'
+          ### License inventory, credits and distribution notices
+
+          Check both MIT licenses, attribution, the vendored source snapshot, optional packages,
+          Wii library declarations and restricted file types. Build a reference notice bundle.
+          Pull requests also check license changes visible in GitHub's dependency graph.
+          A maintainer still reviews provenance, artwork and the exact contents of any release.
+          SUMMARY
+          python3 -B tools/check_licenses.py --bundle "$RUNNER_TEMP/THIRD_PARTY_NOTICES.txt"
+          python3 -B -m unittest discover -s tests -p 'license_policy.py' -v
+      - name: Review licenses for dependency changes reported by GitHub
+        if: github.event_name == 'pull_request'
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          license-check: 'true'
+          vulnerability-check: 'false'
+          allow-licenses: MIT, BSD-2-Clause, BSD-3-Clause, ISC, Zlib, Apache-2.0, Python-2.0, PSF-2.0
+          comment-summary-in-pr: never
+
       - name: Validate synthetic discs and execute a recompiled PS2 main processor program
         run: |
           cat >> "$GITHUB_STEP_SUMMARY" <<'SUMMARY'
