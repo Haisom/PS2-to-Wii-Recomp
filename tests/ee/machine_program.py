@@ -109,7 +109,21 @@ gif += image(0x2300, 2, 0x14, 0, 0, 16, 16, t4)
 tex4 = [ad(0x06, 0x2300 | (2 << 14) | (0x14 << 20) | (4 << 26) | (4 << 30) | (1 << 34) | (1 << 35) | (0x2400 << 37) | (1 << 61)),
         ad(0x00, 6 | (1 << 4) | (1 << 8)), ad(0x03, uv(0, 0)), ad(0x05, xyz(500, 120)),
         ad(0x03, uv(16, 16)), ad(0x05, xyz(564, 184))]
-gif += giftag(len(tex4), 1, 0, 1, 0xE) + b''.join(tex4)
+gif += giftag(len(tex4), 0, 0, 1, 0xE) + b''.join(tex4)
+# a near sprite with holes (every other 4x4 texels has alpha 0, which the alpha test drops), then a far one behind it: it
+# shows through the holes, as what the test drops leaves no depth
+cut = b''.join(struct.pack('<I', 0x0000C0C0 | (0x80000000 if (x // 4 + y // 4) & 1 else 0)) for y in range(16) for x in range(16))
+gif += image(0x2500, 1, 0x00, 0, 0, 16, 16, cut)
+depth_test = (1 << 16) | (2 << 17)
+# (the depth cleared there first, as a game does: a sprite of depth 0 that always passes and writes no colour)
+holes = [ad(0x4E, 0x100), ad(0x47, (1 << 16) | (1 << 17)), ad(0x4C, (10 << 16) | (0xFFFFFFFF << 32)), ad(0x00, 6),
+         ad(0x05, xyz(400, 200)), ad(0x05, xyz(504, 298)), ad(0x4C, 10 << 16), ad(0x47, 1 | (6 << 1) | (0x40 << 4) | depth_test),
+         ad(0x06, 0x2500 | (1 << 14) | (4 << 26) | (4 << 30) | (1 << 34) | (1 << 35)),
+         ad(0x00, 6 | (1 << 4) | (1 << 8)), ad(0x03, uv(0, 0)), ad(0x05, xyz(420, 220, 0x800000)),
+         ad(0x03, uv(16, 16)), ad(0x05, xyz(484, 284, 0x800000)),
+         ad(0x47, depth_test), ad(0x00, 6), ad(0x01, rgbaq(0xE0, 0x20, 0xA0)), ad(0x05, xyz(410, 210, 0x400000)), ad(0x05, xyz(494, 294, 0x400000)),
+         ad(0x47, 0), ad(0x4E, 0x100 | (1 << 32))]
+gif += giftag(len(holes), 1, 0, 1, 0xE) + b''.join(holes)
 assert len(gif) % 16 == 0
 place('gif', 0x1000, gif)
 labels['gif_qwc'] = len(gif) // 16

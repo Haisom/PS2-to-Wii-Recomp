@@ -2099,6 +2099,10 @@ void apply(const Setup &b, const Binding &tex, int kind, bool transformed) {
         if (!zte) wl_gx_direct_zmode(false, WL_GX_ALWAYS, false);
         else wl_gx_direct_zmode(true, kDepth[ztst], !zmsk);
     }
+    // A pixel the alpha test drops writes no depth: where it would, the depth is tested and written after the texture, not
+    // before it (the quicker way, and GX's choice unless told). The layer sends only what changes.
+    const bool drops = (test & 1u) && ((test >> 1) & 7u) != 1u && ((test >> 12) & 3u) == 0u;
+    wl_gx_direct_zcompare_early(!(drops && zte && !zmsk));
     g_applied.fine = true;
 }
 

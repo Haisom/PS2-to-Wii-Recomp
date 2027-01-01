@@ -54,5 +54,7 @@ PS2_DUMP="$scratch/hidden.ram" "$scratch/hidden/build/ps2check" --disc "$scratch
 python3 -c 'import struct, sys
 got = struct.unpack_from("<13I", open(sys.argv[1], "rb").read(), 0x300000)
 assert got[1:4] == (0x600D0001, 0x600D0002, 0x600DBEEF) and got[8] == 0 and got[12] == 0xCAFE0001, [hex(w) for w in got]' "$scratch/hidden.ram"
-python3 tests/ee/check_machine.py "$scratch/run-host" "$scratch/run-ppc-be"
+mkdir "$scratch/run-gx"
+PS2_GS=gpu PS2_ONE_THREAD=1 "$scratch/host/ps2check" --disc "$scratch/machine.iso" --frames 30 --frames-dir "$scratch/run-gx" --frame-every 10 >>"$log" 2>&1
+python3 tests/ee/check_machine.py "$scratch/run-host" "$scratch/run-ppc-be" "$scratch/run-gx"
 echo "Passed the main processor's instructions on this machine and on big-endian PowerPC"

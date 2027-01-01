@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""check_machine.py <run> <run>: machine_program.py's two runs (each a folder with ram.bin and the pictures) are the same.
+"""check_machine.py <run> <run> [<run on GX>]: machine_program.py's two runs (each a folder with ram.bin and the pictures) are
+the same, and the GX backend's picture shows the same shapes.
 
 Both must also have got to the program's end and drawn what it draws: two runs that stop alike are no match.
 """
@@ -8,7 +9,8 @@ import sys
 from pathlib import Path
 
 END = struct.pack('<I', 0x600DF00D)
-PIXELS = {(100, 50): (0xFF, 0x40, 0x20), (550, 350): (0x20, 0xE0, 0x40)}  # the GIF's sprite, the VU1 program's
+# the GIF's sprite, the VU1 program's, a near sprite's texel, a hole in it, and the far sprite around it
+PIXELS = {(100, 50): (0xFF, 0x40, 0x20), (550, 350): (0x20, 0xE0, 0x40), (444, 228): (0xC0, 0xC0, 0), (428, 228): (0xE0, 0x20, 0xA0), (415, 215): (0xE0, 0x20, 0xA0)}
 
 
 def picture(path):
@@ -32,9 +34,10 @@ if not names[0] or names[0] != names[1]:
 for name in names[0]:
     if (runs[0] / name).read_bytes() != (runs[1] / name).read_bytes():
         raise SystemExit(f'{name} differs')
-width, pixels = picture(runs[0] / names[0][-1])
-for (x, y), want in PIXELS.items():
-    at = (y * width + x) * 3
-    if tuple(pixels[at:at + 3]) != want:
-        raise SystemExit(f'pixel {x},{y} is {tuple(pixels[at:at + 3])}, not {want}')
-print(f'the whole machine: {len(memory[0]) >> 20} MB of memory and {len(names[0])} pictures the same on both')
+for run, off in [(runs[0], 0)] + [(Path(a), 8) for a in sys.argv[3:]]:  # (GX keeps six bits of each colour)
+    width, pixels = picture(run / names[0][-1])
+    for (x, y), want in PIXELS.items():
+        at = (y * width + x) * 3
+        if any(abs(got - there) > off for got, there in zip(pixels[at:at + 3], want)):
+            raise SystemExit(f'{run.name}: pixel {x},{y} is {tuple(pixels[at:at + 3])}, not {want}')
+print(f'the whole machine: {len(memory[0]) >> 20} MB of memory and {len(names[0])} pictures the same on both' + (', the shapes the same on GX' if sys.argv[3:] else ''))

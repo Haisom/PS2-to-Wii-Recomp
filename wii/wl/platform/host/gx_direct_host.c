@@ -44,7 +44,7 @@ static inline __attribute__((always_inline)) WlHostPipe *wl_pipe_local(WlHostPip
 static WlHostPipe g_pipe_word;
 static WlHostPipe *volatile g_pipe = &g_pipe_word; // (read once a call, as the Wii's wgPipe)
 
-static WlHostGxDirect s;
+static WlHostGxDirect s = {.z_early = true}; // (as GX_Init leaves the console: GX_SetZCompLoc(GX_TRUE))
 static bool g_flush_due, g_flush_off, g_flush_safe, g_layout_known;
 // (wl_gx_direct_tlut_reload_old: the switch tlutreloadold, the console's reloads after a TLUT not counted)
 static bool g_tlut_reload_old;
@@ -98,6 +98,7 @@ void wl_host_gx_direct_set(const WlHostGxDirect *state) {
 
 void wl_host_gx_direct_reset(void) {
     memset(&s, 0, sizeof s);
+    s.z_early = true; // (as GX_Init leaves the console: GX_SetZCompLoc(GX_TRUE))
     memset(g_format_bytes, 0, sizeof g_format_bytes);
     g_array_words = 0;
     g_flush_due = g_layout_known = false;
