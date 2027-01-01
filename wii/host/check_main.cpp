@@ -11,6 +11,7 @@
 
 #include "ps2/disc.hpp"
 #include "ps2/generated.hpp"
+#include "ps2/memcard.hpp"
 #include "ps2/system.hpp"
 
 #include <algorithm>
@@ -91,6 +92,7 @@ int main(int argc, char **argv) {
     ps2::phase::g_on = std::getenv("PS2_PHASES") != nullptr;
     const std::uint64_t ticks_before = ps2::phase::ticks();
     const int result = ps2::run();
+    ps2::flush_memcard();
     if (ps2::phase::g_on) {
         // (PS2_PHASES: each phase's thousands of the time stamp's ticks a frame, its share of the run and its calls a frame)
         const std::uint64_t frames = std::max<std::uint64_t>(1, ps2::frame_count() - first_frame), all = std::max<std::uint64_t>(1, ps2::phase::ticks() - ticks_before);

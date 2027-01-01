@@ -3,6 +3,7 @@
 #include "hw.hpp"
 #include "iop.hpp"
 #include "ps2/os.hpp"
+#include "ps2/memcard.hpp"
 #include "ps2/system.hpp"
 
 #include "ps2/state.hpp"
@@ -17,6 +18,7 @@
 #include <deque>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <system_error>
@@ -60,8 +62,10 @@ struct Dma {
 };
 inline void state_swap(Dma &v) { ps2::state::swap_fields(v.madr, v.block_words, v.blocks); }
 
-constexpr std::uint32_t kPageBytes = 528, kPages = 0x4000, kBlockPages = 16;
-constexpr std::size_t kCardBytes = static_cast<std::size_t>(kPageBytes) * kPages;
+constexpr std::uint32_t kPageBytes = kMemcardPageBytes, kPages = kMemcardPages, kBlockPages = kMemcardBlockPages;
+constexpr std::size_t kCardBytes = kMemcardBytes;
+
+MemcardOpener g_opener;  // (set_memcard_opener)
 
 struct Card {
     bool present = false;
@@ -72,6 +76,15 @@ struct Card {
     bool backed_up = false;  // a copy of the card file went to its backups folder on this run (or the newest one there was the same)
     std::chrono::steady_clock::time_point backup_time{};
     std::vector<std::uint8_t> data;
+    std::unique_ptr<MemcardStorage> store;  // the card's bytes where the host keeps them, and `data` is empty
+    void read(std::size_t at, std::uint8_t *out, std::size_t n) {
+        if (store) store->read(at, out, n);
+        else std::copy_n(data.begin() + static_cast<std::ptrdiff_t>(at), n, out);
+    }
+    void write(std::size_t at, const std::uint8_t *in, std::size_t n) {
+        if (store) store->write(at, in, n);
+        else std::copy_n(in, n, data.begin() + static_cast<std::ptrdiff_t>(at));
+    }
     std::size_t address = 0;
     std::uint8_t term = 0x55;
     // The emulation thread changes the card; the window thread (window closed) or a console handler (Ctrl+C) may write the file
@@ -513,6 +526,12 @@ void load_card() {
     std::lock_guard<std::mutex> hold(c.lock);
     c.looked = true;
     const std::string &named = g_options.memcard_path;
+    if (g_opener) {
+        c.store = g_opener(named);
+        c.present = c.store != nullptr;
+        if (c.present) c.file = named;
+        return;
+    }
     const std::string fresh = beside(named, "fresh");
     bool busy = false;
     std::string why;
@@ -623,7 +642,9 @@ void memory_card(std::size_t at, std::uint32_t out_size) {
         break;
     case 0x42: {
         const std::size_t len = in.size() > 2 ? in[2] : 0;
-        for (std::size_t i = 0; i < len && 3 + i < in.size() && c.address < kCardBytes; ++i) c.data[c.address++] = in[3 + i];
+        const std::size_t count = std::min({len, in.size() > 3 ? in.size() - 3 : 0, kCardBytes - std::min(c.address, kCardBytes)});
+        if (count) c.write(c.address, in.data() + 3, count);
+        c.address += count;
         c.dirty = true;
         c.quiet = 0;
         // the answer is 2B, the terminator, the filler, and the terminator again as the last byte (ps2tek; mcman only looks at the last)
@@ -638,8 +659,12 @@ void memory_card(std::size_t at, std::uint32_t out_size) {
         std::uint8_t sum = 0;
         put(2, 0x2B);
         put(3, c.term);
+        std::uint8_t got[256];
+        const std::size_t count = std::min(len, kCardBytes - std::min(c.address, kCardBytes));
+        if (count) c.read(c.address, got, count);
+        c.address += count;
         for (std::size_t i = 0; i < len; ++i) {
-            const std::uint8_t v = c.address < kCardBytes ? c.data[c.address++] : 0xFF;
+            const std::uint8_t v = i < count ? got[i] : 0xFF;
             sum ^= v;
             put(4 + i, v);
         }
@@ -650,7 +675,9 @@ void memory_card(std::size_t at, std::uint32_t out_size) {
     case 0x82: {
         ++c.erases;
         const std::size_t block = c.address / (static_cast<std::size_t>(kPageBytes) * kBlockPages) * kPageBytes * kBlockPages;
-        std::fill_n(c.data.begin() + static_cast<std::ptrdiff_t>(block), std::min<std::size_t>(kPageBytes * kBlockPages, kCardBytes - block), 0xFF);
+        std::uint8_t erased[kPageBytes];
+        std::memset(erased, 0xFF, sizeof erased);
+        for (std::size_t page = 0; page < kBlockPages; ++page) c.write(block + page * kPageBytes, erased, sizeof erased);
         c.dirty = true;
         c.quiet = 0;
         ack(2);
@@ -739,6 +766,7 @@ namespace {
 // but only after the file it replaces was copied, whatever the time since the last copy: so a whole card is never replaced by a
 // broken one without a copy, and the next run finds the file damaged and goes back to that copy.
 bool write_card_file(Card &c, bool hurry) {
+    if (c.store) return c.store->flush();
     const std::string problem = card_problem(c.data.data(), c.data.size());
     static bool said = false;
     if (!problem.empty() && !said) std::fprintf(stderr, "[mc] warning: the card the game has now fails the check (%s); the card file is copied before it is replaced\n", problem.c_str());
@@ -764,9 +792,12 @@ void test_hook(Card &c) {
         std::lock_guard<std::mutex> hold(c.lock);
         char marker[64];
         std::snprintf(marker, sizeof marker, "ps2-native-recomp card flush test, frame %llu", static_cast<unsigned long long>(ps2::frames_run()));
-        std::uint8_t *page = c.data.data() + static_cast<std::size_t>(4000) * kPageBytes;
+        const std::size_t at = static_cast<std::size_t>(4000) * kPageBytes;
+        std::uint8_t page[kPageBytes];
+        c.read(at, page, sizeof page);
         std::memcpy(page, marker, std::strlen(marker) + 1);
         if (spec.find(",raw") == std::string::npos) page_ecc(page, page + 512);  // as mcman writes a page, so the card stays whole
+        c.write(at, page, sizeof page);
         c.dirty = true;
         c.quiet = 0;
     }
@@ -856,7 +887,12 @@ bool card_image(std::vector<std::uint8_t> &out, bool wait) {
     else
         for (int i = 0; i < 40 && !hold.try_lock(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(5));
     if (!hold.owns_lock()) return false;
-    out = c.data;
+    if (c.store) {
+        out.resize(kCardBytes);
+        c.store->read(0, out.data(), out.size());
+    } else {
+        out = c.data;
+    }
     return true;
 }
 
@@ -932,6 +968,13 @@ void set_connected(int pad, bool connected) {
 }
 
 std::uint16_t rumble(int pad) { return pad >= 0 && pad < 2 ? g_feel[pad].rumble.load(std::memory_order_relaxed) : 0; }
+
+}
+
+namespace ps2 {
+
+void set_memcard_opener(MemcardOpener opener) { iop::sio2::g_opener = std::move(opener); }
+void flush_memcard() { iop::sio2::flush_cards_now(false); }
 
 }
 

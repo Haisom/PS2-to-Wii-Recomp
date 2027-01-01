@@ -176,7 +176,8 @@ if(WL_PLATFORM STREQUAL "wii")
 endif()
 
 # The runner's pieces: its options and SYSTEM.CNF text, the controllers' map, the launcher's screen, the disc reader.
-add_library(ps2host STATIC host/runner_text.c host/pad_map.c host/launcher.c host/disc/wl_ps2_disc.c)
+add_library(ps2host STATIC host/runner_text.c host/pad_map.c host/launcher.c host/disc/wl_ps2_disc.c
+    host/memcard_file.c)
 target_include_directories(ps2host PUBLIC ${PROJECT_SOURCE_DIR})
 target_link_libraries(ps2host PUBLIC wl_platform wl_base)
 if(WL_PLATFORM STREQUAL "wii")

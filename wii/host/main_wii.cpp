@@ -25,11 +25,13 @@
 
 #include "ps2/spans.hpp"
 #include "iop/spu2.hpp"
+#include "host/memcard_source.hpp"
 #include "host/platform_start.hpp"
 #include "host/title.hpp"
 
 #include "ps2/cpu.hpp"
 #include "ps2/disc.hpp"
+#include "ps2/memcard.hpp"
 #include "ps2/system.hpp"
 
 extern "C" {
@@ -924,6 +926,7 @@ void watch_tick(void *) {
 
 void *emulate(void *arg) {
     *static_cast<int *>(arg) = ps2::run();
+    ps2::flush_memcard();
     return nullptr;
 }
 
@@ -1194,6 +1197,7 @@ int main(int argc, char **argv) {
         fail("the disc's program could not be read");
     }
     ps2::g_options.disc_program = true;
+    wl_ps2_memcard_use(0);  // (--memcard: the card in its file, memcard_source.hpp; its image does not fit the heap)
     ps2::g_options.program_path = program;
     register_generated_code();
     register_generated_vu();

@@ -254,7 +254,7 @@ function(ps2_add_title name)
 
     # ---- the runner (host/main_wii.cpp): on the Wii the DOL, on the host and ppc-be a program whose first argument is
     # the folder that stands for the SD card
-    add_executable(ps2wii${_s} ${PS2_WII_DIR}/host/main_wii.cpp)
+    add_executable(ps2wii${_s} ${PS2_WII_DIR}/host/main_wii.cpp ${PS2_WII_DIR}/host/memcard_source.cpp)
     set_target_properties(ps2wii${_s} PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
     target_compile_definitions(ps2wii${_s} PRIVATE "PS2WII_TITLE=\"${_sd}\"")
     target_include_directories(ps2wii${_s} PRIVATE ${PS2_RT})

@@ -76,6 +76,10 @@ With `PS2_FAST_FP`, the default, last bits differ. Recordings and captures are t
     sd:/apps/<title>/program.dol    ps2wii.dol
     sd:/ps2/<title>/                the disc, split into files under 4 GB (tools/ps2_disc.py)
 
+`--memcard memcard.ps2` (in `config.txt`) puts a memory card in slot 1, a file in the title's folder that PCSX2 can read too.
+It stays in its file, behind a cache of 99 KB; `mcformat.py` makes a formatted one, and a missing file is an unformatted card.
+Without the option the slot is empty.
+
 `-DPS2WII_TITLE=<title>` sets the folder's name. The launcher offers sound, frame skipping and diagnostics. HOME goes back to
 the loader's caller. A run that crashes shows a report and writes it to the card.
 
