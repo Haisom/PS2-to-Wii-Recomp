@@ -5,6 +5,7 @@ This file summarizes third-party code present in the source tree. The applicable
 - `third_party/ps2-native-recomp/` contains source from [exoteric33/ps2-native-recomp](https://github.com/exoteric33/ps2-native-recomp), pinned in its directory README to commit `cb5c2b671507423ec44ca6cdd18a3a70e9ee193f`. Its MIT license is preserved at `third_party/ps2-native-recomp/LICENSE`.
 - `third_party/ps2-native-recomp/` also contains the Wii work of [wize-logic/tekken5-wii](https://github.com/wize-logic/tekken5-wii) (MIT, with upstream credits to Samir Nuri and exoteric33), merged at the commit its directory README names.
 - `tests/runtime/` contains disc-free tests of ps2-native-recomp by Samir Nuri, exoteric33 and contributors (MIT), as tekken5-wii carries them, changed to run on big-endian hosts too.
+- The row-wise paths of `third_party/ps2-native-recomp/runtime/src/gs/raster.cpp`, `tests/ee/`, `tests/modules/` and `tests/tools/` come from [WiiLibs](https://github.com/wize-logic/WiiLibs) by wize-logic too (MIT); `tests/modules/greatest/` is Scott Vokes's test framework (ISC, its license beside it).
 - `wii/wl/` contains modules of [WiiLibs](https://github.com/wize-logic/WiiLibs) by wize-logic. Its MIT license is preserved at `wii/wl/LICENSE`.
 - The runtime's IPU lookup tables retain the Play! BSD-2-Clause-style notice at `third_party/ps2-native-recomp/runtime/src/ipu/NOTICE`.
 - An altered C++ implementation derived from Mark Adler's `puff.c`/`puff.h` retains the upstream distribution notice in `third_party/ps2-native-recomp/runtime/src/gs/gpu/gpu.cpp`.
@@ -16,8 +17,8 @@ The top-level MIT license applies to project-authored material only. It does not
 
 ## Research references for graphics and testing
 
-The sprite clear optimization and its checks use the existing renderer and test fixtures in this repository. The following projects informed the design. No code, game data or test captures were imported from them.
+The sprite clear optimization and its checks use the existing renderer and test fixtures in this repository. The following projects informed the design. No game data or test captures were imported from them.
 
-- [WiiLibs by wize-logic](https://github.com/wize-logic/WiiLibs/tree/902a6477ab9fe1c8868fd5ee3a32ba8da8435210/ps2) (MIT with separate upstream notices). The GS fast paths and conformance tests informed the choice to compare complete graphics memory on big-endian PowerPC.
+- [WiiLibs by wize-logic](https://github.com/wize-logic/WiiLibs/tree/902a6477ab9fe1c8868fd5ee3a32ba8da8435210/ps2) (MIT with separate upstream notices). Its GS fast paths and conformance tests first informed the choice to compare complete graphics memory on big-endian PowerPC; both have since been brought over (above).
 - [tekken5-wii by wize-logic](https://github.com/wize-logic/tekken5-wii/blob/6383bca82b9e188e22d4f3448f0b15a2dbe93633/wii/README.md) (MIT, with upstream credits to Samir Nuri and exoteric33). Its profiling and scripted runs informed the separation of game ticks, display copies and hardware measurements.
 - [Burnout 3 Wii port by Shervin Naseri and contributors](https://github.com/shervinemp/burnout3-Wii/tree/4dae6a812d99f58b2b3d69a15a95309b62b6870d/docs) ([GPL-3.0-or-later for original code](https://github.com/shervinemp/burnout3-Wii/blob/4dae6a812d99f58b2b3d69a15a95309b62b6870d/NOTICE)). Its console tests and renderer notes informed the paired measurements and fallback checks.

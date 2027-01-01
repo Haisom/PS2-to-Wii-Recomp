@@ -11,6 +11,7 @@ using u64 = std::uint64_t;
 namespace ps2::gs {
 static u32 texels[4], pixel, reads;
 std::uint8_t *memory() { std::abort(); }
+const Swizzle &swizzle() { std::abort(); }  // (the row-wise paths are off here: tests/runtime/gs_fast.cpp)
 u32 address32_page_row(u32, u32, u32, u32, const u32 *&) { std::abort(); }
 void mip_levels(const Context &, u32 *, u32 *) {}
 
@@ -58,6 +59,7 @@ static u32 draw(bool trace, Vertex v, bool fixed, unsigned expected_reads) {
 }
 
 int main() {
+    ps2::gs::raster::set_fast(false);
     unsigned seed = 7;
     for (unsigned pattern = 0; pattern < 256; ++pattern) {
         for (auto &word : texels) {

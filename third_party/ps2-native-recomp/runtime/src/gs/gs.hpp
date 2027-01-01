@@ -327,6 +327,11 @@ std::uint32_t address32(std::uint32_t bp, std::uint32_t bw, std::uint32_t x, std
 std::uint32_t address_z32(std::uint32_t bp, std::uint32_t bw, std::uint32_t x, std::uint32_t y);  // the byte a PSMZ32 pixel lives at
 // Byte base of the page containing (x, y), and the row's byte offsets within that page.
 std::uint32_t address32_page_row(std::uint32_t bp, std::uint32_t bw, std::uint32_t x, std::uint32_t y, const std::uint32_t *&offsets);
+// The swizzle tables behind read_pixel/write_pixel, [y][x] within a page: byte offsets (PSMT4: nibbles).
+struct Swizzle {
+    const std::uint32_t (*ct32)[64], (*z32)[64], (*ct16)[64], (*ct16s)[64], (*z16)[64], (*z16s)[64], (*t8)[128], (*t4)[128];
+};
+const Swizzle &swizzle();
 std::uint32_t read_pixel(std::uint32_t psm, std::uint32_t bp, std::uint32_t bw, std::uint32_t x, std::uint32_t y);
 void write_pixel(std::uint32_t psm, std::uint32_t bp, std::uint32_t bw, std::uint32_t x, std::uint32_t y, std::uint32_t value);
 

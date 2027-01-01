@@ -8,6 +8,15 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
+
+// The same pixels on every host: no fused multiply-adds, which a PowerPC build would make (and round differently from an x86-64
+// one) wherever the compiler chose to, so plot() and the fast paths below round alike.
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#elif defined(__GNUC__)
+#pragma GCC optimize("fp-contract=off")
+#endif
 
 namespace ps2::gs::raster {
 
@@ -500,7 +509,12 @@ Attr lerp3(const Attr &a, const Attr &b, const Attr &c, float wa, float wb, floa
     return r;
 }
 
+namespace fast {
+bool draw(const Setup &s, std::uint32_t prim, const Vertex *v, int count);  // (below: true when it drew the primitive)
+}
+
 void triangle(const Setup &s, const Vertex *v) {
+    if (fast::draw(s, 3, v, 3)) return;
     const float x0 = (static_cast<float>(v[0].x) - static_cast<float>(s.ofx)) / 16.0f, y0 = (static_cast<float>(v[0].y) - static_cast<float>(s.ofy)) / 16.0f;
     const float x1 = (static_cast<float>(v[1].x) - static_cast<float>(s.ofx)) / 16.0f, y1 = (static_cast<float>(v[1].y) - static_cast<float>(s.ofy)) / 16.0f;
     const float x2 = (static_cast<float>(v[2].x) - static_cast<float>(s.ofx)) / 16.0f, y2 = (static_cast<float>(v[2].y) - static_cast<float>(s.ofy)) / 16.0f;
@@ -780,6 +794,7 @@ void sprite(const Setup &s, const Vertex *v) {
     if (s.tme && !g_probe.on &&
         copy_rgb24_pages(s, p, q, minx, miny, maxx - minx + 1, maxy - miny + 1)) return;
 #endif
+    if (fast::draw(s, 6, v, 2)) return;
     const float dx = x1 - x0, dy = y1 - y0;
     Attr at = b;
     for (int y = miny; y <= maxy; ++y) {
@@ -807,9 +822,656 @@ void line(const Setup &s, const Vertex *v) {
     }
 }
 
+
+// Fast paths. Sprites and triangles in the common states are drawn a row at a time instead of one plot()
+// a pixel: what plot() works out again for every pixel (the formats' cases, the page and the row of the
+// swizzle table, a sprite's texture column) is worked out once a primitive, a row or a column, and the
+// pixels are reached through the swizzle tables directly. Every value is computed with plot()'s
+// arithmetic in plot()'s order, so GS memory ends up the same byte for byte. The rest (points, lines,
+// the destination alpha test, mipmaps, the pixel trace, other formats) goes through plot().
+// PS2_GS_GENERAL=1 in the environment, or set_fast(false), turns them off.
+namespace fast {
+
+bool g_on = std::getenv("PS2_GS_GENERAL") == nullptr;
+
+constexpr std::uint32_t kWrap = kMemorySize - 1;
+constexpr int kSpan = 2048; // scissor coordinates are 11 bits
+
+// GS memory at a byte address (wrapped as read_pixel/write_pixel wrap it), little-endian
+[[gnu::always_inline]] inline std::uint32_t ld32(const std::uint8_t *m, std::uint32_t a) { return ps2::load<std::uint32_t>(m + (a & kWrap)); }
+[[gnu::always_inline]] inline std::uint32_t ld16(const std::uint8_t *m, std::uint32_t a) { return ps2::load<std::uint16_t>(m + (a & kWrap)); }
+[[gnu::always_inline]] inline std::uint32_t ld8(const std::uint8_t *m, std::uint32_t a) { return m[a & kWrap]; }
+[[gnu::always_inline]] inline void st32(std::uint8_t *m, std::uint32_t a, std::uint32_t v) { ps2::store<std::uint32_t>(m + (a & kWrap), v); }
+[[gnu::always_inline]] inline void st16(std::uint8_t *m, std::uint32_t a, std::uint32_t v) { ps2::store<std::uint16_t>(m + (a & kWrap), static_cast<std::uint16_t>(v)); }
+
+// clamp255(), always inlined
+[[gnu::always_inline]] inline int sat255(int v) { return v < 0 ? 0 : v > 255 ? 255 : v; }
+
+// static_cast<int>(std::floor(f)) without the call, the same for every float (out of range and NaN
+// included): truncation is the floor of a number not below zero
+[[gnu::always_inline]] inline int floor_int(float f) {
+    const int i = static_cast<int>(f);
+    return f < 0.0f && static_cast<float>(i) != f && i != std::numeric_limits<int>::min() ? i - 1 : i;
+}
+
+// A buffer as read_pixel/write_pixel address it: bp * 256 + (x / pw + (y / ph) * per_row) * 8192 + table[y][x]
+struct Surface {
+    std::uint32_t base, row_bytes;
+    const std::uint32_t *table;
+    std::uint32_t stride, xshift, yshift, xmask, ymask;
+    std::uint32_t row_base(std::uint32_t y) const { return base + (y >> yshift) * row_bytes; }
+    const std::uint32_t *row(std::uint32_t y) const { return table + (y & ymask) * stride; }
+};
+
+Surface surface(const std::uint32_t *table, std::uint32_t pw_shift, std::uint32_t ph_shift, std::uint32_t bp, std::uint32_t bw) {
+    Surface s;
+    s.base = bp * 256u;
+    s.row_bytes = std::max<std::uint32_t>(1, bw * 64u >> pw_shift) * 8192u;
+    s.table = table;
+    s.stride = 1u << pw_shift;
+    s.xshift = pw_shift;
+    s.yshift = ph_shift;
+    s.xmask = (1u << pw_shift) - 1;
+    s.ymask = (1u << ph_shift) - 1;
+    return s;
+}
+
+enum Fb { F32, F24, F16 };
+enum Zb { ZOff, Z32, Z24, Z16 };
+enum Blend { BOff, BAny, BStd };
+enum Tex { TNone, T32, T24, T16, T8, T4 };
+
+// plot() from the alpha test on (without the destination alpha test): the tests and the writes
+struct Out {
+    std::uint8_t *mem;
+    Surface fb, zb;
+    std::uint32_t fbmsk;
+    bool ate, zmsk, pabe, colclamp, fba;
+    int atst, afail, ztst;
+    std::uint32_t aref;
+    int a, b, c, d;
+    std::uint32_t fix;
+};
+
+// read_frame() of a value read_pixel() returned
+template <Fb F>
+[[gnu::always_inline]] inline std::uint32_t frame_value(std::uint32_t raw) {
+    if (F == F24) return raw | 0x80000000u;
+    if (F == F16)
+        return ((raw & 0x1Fu) << 3) | (((raw >> 5) & 0x1Fu) << 11) | (((raw >> 10) & 0x1Fu) << 19) | ((raw & 0x8000u) ? 0x80000000u : 0u);
+    return raw;
+}
+
+// A row's pixels (the rasteriser runs on one thread): x, plot()'s r, g, b, a as ints (a triangle's
+// interpolation can leave 0..255) and depth.
+int g_xs[kSpan], g_r[kSpan], g_g[kSpan], g_b[kSpan], g_a[kSpan];
+std::uint32_t g_zs[kSpan];
+
+// One row of pixels: g_xs[i], g_r/g/b/a[i], depth g_zs[i * zstep].
+template <Fb F, Zb Z, Blend B, bool Ate>
+void out_row(const Out &state, std::uint32_t y, int n, int zstep) {
+    const int *xs = g_xs;
+    const std::uint32_t *zs = g_zs;
+    const Out o = state; // a copy GS memory's stores cannot alias, kept in registers
+    const std::uint32_t fbase = o.fb.row_base(y), *frow = o.fb.row(y);
+    const std::uint32_t zbase = Z != ZOff ? o.zb.row_base(y) : 0u, *zrow = Z != ZOff ? o.zb.row(y) : nullptr;
+    for (int i = 0; i < n; ++i) {
+        const std::uint32_t x = static_cast<std::uint32_t>(xs[i]);
+        int r = g_r[i], g = g_g[i], b = g_b[i], a = g_a[i];
+        bool write_fb = true, write_z = !o.zmsk, write_alpha = true;
+        if (Ate) {
+            bool pass;
+            const std::uint32_t av = static_cast<std::uint32_t>(a);
+            switch (o.atst) {
+            case 0: pass = false; break;
+            case 1: pass = true; break;
+            case 2: pass = av < o.aref; break;
+            case 3: pass = av <= o.aref; break;
+            case 4: pass = av == o.aref; break;
+            case 5: pass = av >= o.aref; break;
+            case 6: pass = av > o.aref; break;
+            default: pass = av != o.aref; break;
+            }
+            if (!pass) {
+                switch (o.afail) {
+                case 0: continue;
+                case 1: write_z = false; break;
+                case 2: write_fb = false; break;
+                default: write_z = false; write_alpha = false; break;
+                }
+            }
+        }
+        std::uint32_t za = 0, z = 0;
+        if (Z != ZOff) {
+            za = zbase + (x >> 6) * 8192u + zrow[x & 63u];
+            z = zs[i * zstep];
+            if (o.ztst != 1) {
+                const std::uint32_t old = Z == Z32 ? ld32(o.mem, za) : Z == Z24 ? ld32(o.mem, za) & 0xFFFFFFu : ld16(o.mem, za);
+                if (!(o.ztst == 2 ? z >= old : z > old)) continue;
+            }
+        }
+        if (write_fb) {
+            const std::uint32_t fa = fbase + (x >> 6) * 8192u + frow[x & 63u];
+            std::uint32_t old = 0;
+            bool have_old = false;
+            if (B != BOff && (!o.pabe || (a & 0x80))) {
+                old = F == F16 ? ld16(o.mem, fa) : F == F24 ? ld32(o.mem, fa) & 0xFFFFFFu : ld32(o.mem, fa);
+                have_old = true;
+                const std::uint32_t dst = frame_value<F>(old);
+                const int cd[3] = {static_cast<int>(dst & 0xFFu), static_cast<int>((dst >> 8) & 0xFFu), static_cast<int>((dst >> 16) & 0xFFu)};
+                const int cs3[3] = {r, g, b};
+                int out[3];
+                if (B == BStd) {
+                    for (int k = 0; k < 3; ++k) {
+                        const int v = (((cs3[k] - cd[k]) * a) >> 7) + cd[k];
+                        out[k] = o.colclamp ? sat255(v) : (v & 0xFF);
+                    }
+                } else {
+                    const int ad = static_cast<int>(dst >> 24);
+                    const int cc = o.c == 0 ? a : o.c == 1 ? ad : static_cast<int>(o.fix);
+                    for (int k = 0; k < 3; ++k) {
+                        const int av = o.a == 0 ? cs3[k] : o.a == 1 ? cd[k] : 0;
+                        const int bv = o.b == 0 ? cs3[k] : o.b == 1 ? cd[k] : 0;
+                        const int dv = o.d == 0 ? cs3[k] : o.d == 1 ? cd[k] : 0;
+                        const int v = (((av - bv) * cc) >> 7) + dv;
+                        out[k] = o.colclamp ? sat255(v) : (v & 0xFF);
+                    }
+                }
+                r = out[0];
+                g = out[1];
+                b = out[2];
+            } else if (!o.colclamp) {
+                r &= 0xFF;
+                g &= 0xFF;
+                b &= 0xFF;
+            }
+            std::uint32_t out_a = static_cast<std::uint32_t>(a & 0xFF);
+            if (o.fba) out_a |= 0x80u;
+            std::uint32_t mask = o.fbmsk;
+            if (!write_alpha) mask |= 0xFF000000u;
+            std::uint32_t col = static_cast<std::uint32_t>(r) | (static_cast<std::uint32_t>(g) << 8) | (static_cast<std::uint32_t>(b) << 16) | (out_a << 24);
+            if (F == F16) {
+                if (!have_old) old = ld16(o.mem, fa);
+                const auto pack16 = [](std::uint32_t v) {
+                    return ((v >> 3) & 0x1Fu) | (((v >> 11) & 0x1Fu) << 5) | (((v >> 19) & 0x1Fu) << 10) | ((v & 0x80000000u) ? 0x8000u : 0u);
+                };
+                const std::uint32_t m16 = pack16(mask) | ((mask & 0x80000000u) ? 0x8000u : 0u);
+                st16(o.mem, fa, (pack16(col) & ~m16) | (old & m16));
+            } else if (F == F24) {
+                const std::uint32_t m = mask | 0xFF000000u;
+                st32(o.mem, fa, (col & ~m) | (ld32(o.mem, fa) & m));
+            } else {
+                if (mask) col = (col & ~mask) | (ld32(o.mem, fa) & mask);
+                st32(o.mem, fa, col);
+            }
+        }
+        if (Z != ZOff && write_z) {
+            if (Z == Z32) st32(o.mem, za, z);
+            else if (Z == Z24) st32(o.mem, za, (ld32(o.mem, za) & 0xFF000000u) | (z & 0xFFFFFFu));
+            else st16(o.mem, za, z);
+        }
+    }
+}
+
+using OutRow = void (*)(const Out &, std::uint32_t, int, int);
+
+template <Fb F, Zb Z, Blend B>
+OutRow pick_test(bool ate) {
+    return ate ? out_row<F, Z, B, true> : out_row<F, Z, B, false>;
+}
+template <Fb F, Zb Z>
+OutRow pick_blend(Blend b, bool ate) {
+    return b == BOff ? pick_test<F, Z, BOff>(ate) : b == BStd ? pick_test<F, Z, BStd>(ate) : pick_test<F, Z, BAny>(ate);
+}
+template <Fb F>
+OutRow pick_z(Zb z, Blend b, bool ate) {
+    return z == ZOff ? pick_blend<F, ZOff>(b, ate) : z == Z32 ? pick_blend<F, Z32>(b, ate) : z == Z24 ? pick_blend<F, Z24>(b, ate) : pick_blend<F, Z16>(b, ate);
+}
+
+// The texture as fetch() reads it (point sampling), and plot()'s texture function
+struct Texture {
+    const std::uint8_t *mem;
+    Surface t;
+    std::uint32_t ta0, ta1;
+    bool aem;
+    const std::uint32_t *clut;
+    bool clut32, tcc;
+    int tfx;
+    std::uint32_t pal[16]; // PSMT4: the CSA's 16 entries as fetch() returns them
+};
+
+// expand16()
+[[gnu::always_inline]] inline std::uint32_t widen16(const Texture &x, std::uint32_t c) {
+    const std::uint32_t r = (c & 0x1Fu) << 3, g = ((c >> 5) & 0x1Fu) << 3, b = ((c >> 10) & 0x1Fu) << 3;
+    std::uint32_t a;
+    if (c & 0x8000u) a = x.ta1;
+    else a = (x.aem && !(c & 0x7FFFu)) ? 0u : x.ta0;
+    return r | (g << 8) | (b << 16) | (a << 24);
+}
+
+template <Tex T>
+[[gnu::always_inline]] inline std::uint32_t texel(const Texture &x, std::uint32_t base, const std::uint32_t *row, std::uint32_t tx) {
+    constexpr std::uint32_t shift = T == T8 || T == T4 ? 7 : 6, mask = (1u << shift) - 1; // the page's width
+    const std::uint32_t page = base + (tx >> shift) * 8192u;
+    if (T == T32) return ld32(x.mem, page + row[tx & mask]);
+    if (T == T24) {
+        const std::uint32_t raw = ld32(x.mem, page + row[tx & mask]) & 0xFFFFFFu;
+        return raw | (((x.aem && !raw) ? 0u : x.ta0) << 24);
+    }
+    if (T == T16) return widen16(x, ld16(x.mem, page + row[tx & mask]));
+    if (T == T8) {
+        const std::uint32_t e = x.clut[ld8(x.mem, page + row[tx & mask])];
+        return x.clut32 ? e : widen16(x, e);
+    }
+    const std::uint32_t nibble = row[tx & mask];
+    const std::uint32_t byte = ld8(x.mem, page + nibble / 2);
+    return x.pal[(nibble & 1u) ? byte >> 4 : byte & 15u];
+}
+
+// plot()'s texture function, in place
+[[gnu::always_inline]] inline void modulate(const Texture &x, std::uint32_t t, int &r, int &g, int &b, int &a) {
+    const int tr = static_cast<int>(t & 0xFFu), tg = static_cast<int>((t >> 8) & 0xFFu), tb = static_cast<int>((t >> 16) & 0xFFu), ta = static_cast<int>(t >> 24);
+    switch (x.tfx) {
+    case 0:
+        r = sat255((tr * r) >> 7);
+        g = sat255((tg * g) >> 7);
+        b = sat255((tb * b) >> 7);
+        a = x.tcc ? sat255((ta * a) >> 7) : a;
+        break;
+    case 1:
+        r = tr; g = tg; b = tb;
+        a = x.tcc ? ta : a;
+        break;
+    case 2:
+        r = sat255(((tr * r) >> 7) + a);
+        g = sat255(((tg * g) >> 7) + a);
+        b = sat255(((tb * b) >> 7) + a);
+        a = x.tcc ? sat255(ta + a) : a;
+        break;
+    default:
+        r = sat255(((tr * r) >> 7) + a);
+        g = sat255(((tg * g) >> 7) + a);
+        b = sat255(((tb * b) >> 7) + a);
+        a = x.tcc ? ta : a;
+        break;
+    }
+}
+
+// plot()'s fog, in place
+[[gnu::always_inline]] inline void fog(int f, std::uint32_t fogcol, int &r, int &g, int &b) {
+    const int fr = static_cast<int>(fogcol & 0xFFu), fg = static_cast<int>((fogcol >> 8) & 0xFFu), fb = static_cast<int>((fogcol >> 16) & 0xFFu);
+    r = (f * r + (255 - f) * fr) >> 8;
+    g = (f * g + (255 - f) * fg) >> 8;
+    b = (f * b + (255 - f) * fb) >> 8;
+}
+
+// fetch()'s wrap of one coordinate
+[[gnu::always_inline]] inline int wrap_coord(int v, int size, int mode, std::uint32_t min, std::uint32_t max) {
+    switch (mode) {
+    case 0: return v & (size - 1);
+    case 1: return std::clamp(v, 0, size - 1);
+    case 2: return std::clamp(v, static_cast<int>(min), static_cast<int>(max));
+    default: return static_cast<int>((static_cast<std::uint32_t>(v) & min) | max);
+    }
+}
+
+// plot()'s depth from an interpolated z
+[[gnu::always_inline]] inline std::uint32_t depth(double z, double zmax) {
+    const double c = std::clamp(z, 0.0, zmax);
+    // through int where it fits: a 32-bit PowerPC converts to unsigned in many more steps
+    return c < 2147483648.0 ? static_cast<std::uint32_t>(static_cast<std::int32_t>(c)) : static_cast<std::uint32_t>(c);
+}
+
+// sample()'s bilinear blend of four texels
+[[gnu::always_inline]] inline std::uint32_t bilerp(std::uint32_t c00, std::uint32_t c10, std::uint32_t c01, std::uint32_t c11, float fx, float fy) {
+    std::uint32_t out = 0;
+    for (int ch = 0; ch < 32; ch += 8) {
+        const float a = static_cast<float>((c00 >> ch) & 0xFFu), b = static_cast<float>((c10 >> ch) & 0xFFu);
+        const float c = static_cast<float>((c01 >> ch) & 0xFFu), d = static_cast<float>((c11 >> ch) & 0xFFu);
+        const float top = a + (b - a) * fx, bottom = c + (d - c) * fx;
+        out |= static_cast<std::uint32_t>(std::clamp(top + (bottom - top) * fy + 0.5f, 0.0f, 255.0f)) << ch;
+    }
+    return out;
+}
+
+// a sprite's texture columns, a triangle row's weights and texels
+int g_tcol[kSpan], g_tcol1[kSpan];
+float g_fx[kSpan];
+float g_w0[kSpan], g_w1[kSpan], g_w2[kSpan];
+std::uint32_t g_ts[kSpan];
+
+template <Tex T, bool Bi>
+void sprite(const Setup &s, const Vertex *v, const Out &o, OutRow out, const Texture &texture, std::uint32_t zmax) {
+    const Texture tex = texture; // a copy GS memory's stores cannot alias
+    // sprite()'s set-up
+    const Vertex &p = v[0], &q = v[1];
+    const float x0 = (static_cast<float>(p.x) - static_cast<float>(s.ofx)) / 16.0f, y0 = (static_cast<float>(p.y) - static_cast<float>(s.ofy)) / 16.0f;
+    const float x1 = (static_cast<float>(q.x) - static_cast<float>(s.ofx)) / 16.0f, y1 = (static_cast<float>(q.y) - static_cast<float>(s.ofy)) / 16.0f;
+    const Attr a = attr_of(s, p), b = attr_of(s, q);
+    const float left = std::min(x0, x1), right = std::max(x0, x1), top = std::min(y0, y1), bottom = std::max(y0, y1);
+    const int minx = std::max(s.scax0, static_cast<int>(std::ceil(left)));
+    const int maxx = std::min(s.scax1, static_cast<int>(std::ceil(right)) - 1);
+    const int miny = std::max(s.scay0, static_cast<int>(std::ceil(top)));
+    const int maxy = std::min(s.scay1, static_cast<int>(std::ceil(bottom)) - 1);
+    if (minx > maxx || miny > maxy) return;
+    const float dx = x1 - x0, dy = y1 - y0;
+    const int n = maxx - minx + 1;
+    // the second vertex's colour, depth and q for every pixel
+    const int r = static_cast<int>(b.r), g = static_cast<int>(b.g), bl = static_cast<int>(b.b), al = static_cast<int>(b.a);
+    g_zs[0] = depth(b.z, static_cast<double>(zmax));
+    const bool fge = s.fge;
+    const int f = static_cast<int>(b.f);
+    const std::uint32_t fogcol = s.fogcol;
+    const float qa = s.fst ? 1.0f : b.q;
+    const float qq = qa != 0.0f ? qa : 1.0f;
+    for (int i = 0; i < n; ++i) g_xs[i] = minx + i;
+    if (T == TNone) {
+        int cr = r, cg = g, cb = bl;
+        if (fge) fog(f, fogcol, cr, cg, cb);
+        for (int i = 0; i < n; ++i) g_r[i] = cr, g_g[i] = cg, g_b[i] = cb, g_a[i] = al;
+    } else {
+        // the texture column of each column: s depends on x alone
+        for (int i = 0; i < n; ++i) {
+            const float tx = dx != 0.0f ? (static_cast<float>(minx + i) - x0) / dx : 0.0f;
+            const float as = a.s + (b.s - a.s) * tx;
+            float u = s.fst ? as / 16.0f : as / qq * static_cast<float>(1 << s.tw);
+            if (Bi) {
+                u -= 0.5f;
+                const int x0i = floor_int(u);
+                g_fx[i] = u - static_cast<float>(x0i);
+                g_tcol[i] = wrap_coord(x0i, 1 << s.tw, s.wms, s.minu, s.maxu);
+                g_tcol1[i] = wrap_coord(x0i + 1, 1 << s.tw, s.wms, s.minu, s.maxu);
+            } else {
+                g_tcol[i] = wrap_coord(floor_int(u), 1 << s.tw, s.wms, s.minu, s.maxu);
+            }
+        }
+    }
+    for (int y = miny; y <= maxy; ++y) {
+        if (s.scanmsk == 2 && !(y & 1)) continue;
+        if (s.scanmsk == 3 && (y & 1)) continue;
+        if (T != TNone) {
+            const float ty = dy != 0.0f ? (static_cast<float>(y) - y0) / dy : 0.0f;
+            const float at = a.t + (b.t - a.t) * ty;
+            float vv = s.fst ? at / 16.0f : at / qq * static_cast<float>(1 << s.th);
+            if (Bi) {
+                vv -= 0.5f;
+                const int y0i = floor_int(vv);
+                const float fy = vv - static_cast<float>(y0i);
+                const std::uint32_t ya = static_cast<std::uint32_t>(wrap_coord(y0i, 1 << s.th, s.wmt, s.minv, s.maxv));
+                const std::uint32_t yb = static_cast<std::uint32_t>(wrap_coord(y0i + 1, 1 << s.th, s.wmt, s.minv, s.maxv));
+                const std::uint32_t base0 = tex.t.row_base(ya), *row0 = tex.t.row(ya), base1 = tex.t.row_base(yb), *row1 = tex.t.row(yb);
+                for (int i = 0; i < n; ++i) {
+                    const std::uint32_t xa = static_cast<std::uint32_t>(g_tcol[i]), xb = static_cast<std::uint32_t>(g_tcol1[i]);
+                    const std::uint32_t t = bilerp(texel<T>(tex, base0, row0, xa), texel<T>(tex, base0, row0, xb), texel<T>(tex, base1, row1, xa),
+                                                   texel<T>(tex, base1, row1, xb), g_fx[i], fy);
+                    int cr = r, cg = g, cb = bl, ca = al;
+                    modulate(tex, t, cr, cg, cb, ca);
+                    if (fge) fog(f, fogcol, cr, cg, cb);
+                    g_r[i] = cr, g_g[i] = cg, g_b[i] = cb, g_a[i] = ca;
+                }
+            } else {
+                const std::uint32_t row_y = static_cast<std::uint32_t>(wrap_coord(floor_int(vv), 1 << s.th, s.wmt, s.minv, s.maxv));
+                const std::uint32_t base = tex.t.row_base(row_y), *row = tex.t.row(row_y);
+                for (int i = 0; i < n; ++i) {
+                    int cr = r, cg = g, cb = bl, ca = al;
+                    modulate(tex, texel<T>(tex, base, row, static_cast<std::uint32_t>(g_tcol[i])), cr, cg, cb, ca);
+                    if (fge) fog(f, fogcol, cr, cg, cb);
+                    g_r[i] = cr, g_g[i] = cg, g_b[i] = cb, g_a[i] = ca;
+                }
+            }
+        }
+        out(o, static_cast<std::uint32_t>(y), n, 0);
+    }
+}
+
+// Narrows a triangle row's pixels [xl, xr] to those whose edge tests can pass, and returns false if none
+// can. Edge function e = (xa - px) * db - (xb - px) * da: its terms are exact (multiples of 1/16 below
+// 2^13) and only the two products and the difference round, by at most 2^-23 * (|xa - px| |db| +
+// |xb - px| |da|) together; where the exact e, linear in px, is past that bound on the wrong side, the
+// float e of plot() fails too. The bounds are computed in double (exact products) with a pixel to spare.
+bool row_span(int &xl, int &xr, float sg, float x0, float x1, float x2, float d0, float d1, float d2) {
+    const double xs[3] = {x0, x1, x2}, ds[3] = {d0, d1, d2};
+    static const int ea[3] = {1, 2, 0}, eb[3] = {2, 0, 1}; // e0, e1, e2 as triangle() writes them
+    double lo = xl, hi = xr;
+    for (int k = 0; k < 3; ++k) {
+        const double xa = xs[ea[k]], xb = xs[eb[k]], da = ds[ea[k]], db = ds[eb[k]];
+        const double amax = std::max(std::fabs(xa - xl), std::fabs(xa - xr)), bmax = std::max(std::fabs(xb - xl), std::fabs(xb - xr));
+        const double bound = (amax * std::fabs(db) + bmax * std::fabs(da)) * (1.0 / 4194304.0) + 1e-30; // 2^-22: twice the rounding
+        // sg * e(px) = g * px + c; a pixel can pass only where g * px + c + bound >= 0
+        const double g = sg * (da - db), c = sg * (xa * db - xb * da) + bound;
+        if (g > 0.0) lo = std::max(lo, -c / g);
+        else if (g < 0.0) hi = std::min(hi, -c / g);
+        else if (c < 0.0) return false;
+    }
+    if (!(lo <= hi + 2.0)) return false;
+    xl = std::max(xl, static_cast<int>(std::floor(lo)) - 1);
+    xr = std::min(xr, static_cast<int>(std::ceil(hi)) + 1);
+    return xl <= xr;
+}
+
+template <Tex T, bool Bi>
+void triangle(const Setup &setup, const Vertex *v, const Out &o, OutRow out, const Texture &texture, std::uint32_t zmax, bool need_z) {
+    // copies GS memory's stores cannot alias
+    const Texture tex = texture;
+    struct {
+        bool fst, iip, fge;
+        std::uint32_t fogcol, tw, th;
+        int wms, wmt, scanmsk, ofx, ofy, scax0, scax1, scay0, scay1;
+        std::uint32_t minu, maxu, minv, maxv;
+    } const s{setup.fst, setup.iip, setup.fge, setup.fogcol, setup.tw, setup.th, setup.wms, setup.wmt, setup.scanmsk, setup.ofx, setup.ofy, setup.scax0, setup.scax1, setup.scay0,
+              setup.scay1, setup.minu, setup.maxu, setup.minv, setup.maxv};
+    // triangle()'s set-up
+    const float x0 = (static_cast<float>(v[0].x) - static_cast<float>(s.ofx)) / 16.0f, y0 = (static_cast<float>(v[0].y) - static_cast<float>(s.ofy)) / 16.0f;
+    const float x1 = (static_cast<float>(v[1].x) - static_cast<float>(s.ofx)) / 16.0f, y1 = (static_cast<float>(v[1].y) - static_cast<float>(s.ofy)) / 16.0f;
+    const float x2 = (static_cast<float>(v[2].x) - static_cast<float>(s.ofx)) / 16.0f, y2 = (static_cast<float>(v[2].y) - static_cast<float>(s.ofy)) / 16.0f;
+    const float area = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0);
+    if (area == 0.0f) return;
+    Attr a0 = attr_of(setup, v[0]), a1 = attr_of(setup, v[1]), a2 = attr_of(setup, v[2]);
+    if (!s.iip) {
+        a0.r = a1.r = a2.r;
+        a0.g = a1.g = a2.g;
+        a0.b = a1.b = a2.b;
+        a0.a = a1.a = a2.a;
+    }
+    const int minx = std::max(s.scax0, static_cast<int>(std::ceil(std::min({x0, x1, x2}))));
+    const int maxx = std::min(s.scax1, static_cast<int>(std::ceil(std::max({x0, x1, x2}))) - 1);
+    const int miny = std::max(s.scay0, static_cast<int>(std::ceil(std::min({y0, y1, y2}))));
+    const int maxy = std::min(s.scay1, static_cast<int>(std::ceil(std::max({y0, y1, y2}))) - 1);
+    if (minx > maxx || miny > maxy) return;
+    const float inv = 1.0f / area;
+    const float sg = area > 0.0f ? 1.0f : -1.0f;
+    // edge_in()'s rule for a pixel on an edge, constant for each edge
+    const auto tie = [](float gx, float gy) { return gx > 0.0f || (gx == 0.0f && gy > 0.0f); };
+    const bool t0 = tie((y1 - y2) * sg, (x2 - x1) * sg), t1 = tie((y2 - y0) * sg, (x0 - x2) * sg), t2 = tie((y0 - y1) * sg, (x1 - x0) * sg);
+    const float tw = static_cast<float>(1 << s.tw), th = static_cast<float>(1 << s.th);
+    const double zmaxd = static_cast<double>(zmax);
+    for (int y = miny; y <= maxy; ++y) {
+        if (s.scanmsk == 2 && !(y & 1)) continue;
+        if (s.scanmsk == 3 && (y & 1)) continue;
+        const float py = static_cast<float>(y);
+        const float d0 = y0 - py, d1 = y1 - py, d2 = y2 - py;
+        int xl = minx, xr = maxx;
+        if (!row_span(xl, xr, sg, x0, x1, x2, d0, d1, d2)) continue;
+        // the pixels inside and their weights, then each attribute over them
+        int n = 0;
+        float px = static_cast<float>(xl) - 1.0f; // exact: |x| < 2^24
+        for (int x = xl; x <= xr; ++x) {
+            px += 1.0f;
+            const float e0 = (x1 - px) * d2 - (x2 - px) * d1;
+            const float e1 = (x2 - px) * d0 - (x0 - px) * d2;
+            const float e2 = (x0 - px) * d1 - (x1 - px) * d0;
+            const float s0 = e0 * sg, s1 = e1 * sg, s2 = e2 * sg;
+            if (!(s0 > 0.0f || (s0 == 0.0f && t0)) || !(s1 > 0.0f || (s1 == 0.0f && t1)) || !(s2 > 0.0f || (s2 == 0.0f && t2))) continue;
+            const float w0 = e0 * inv;
+            const float w1 = e1 * inv;
+            g_w0[n] = w0;
+            g_w1[n] = w1;
+            g_w2[n] = 1.0f - w0 - w1;
+            g_xs[n++] = x;
+        }
+        if (!n) continue;
+        // lerp3() of the attributes plot() reads
+        for (int i = 0; i < n; ++i) {
+            const float w1 = g_w1[i], w2 = g_w2[i];
+            g_r[i] = static_cast<int>(a0.r + (a1.r - a0.r) * w1 + (a2.r - a0.r) * w2);
+            g_g[i] = static_cast<int>(a0.g + (a1.g - a0.g) * w1 + (a2.g - a0.g) * w2);
+            g_b[i] = static_cast<int>(a0.b + (a1.b - a0.b) * w1 + (a2.b - a0.b) * w2);
+            g_a[i] = static_cast<int>(a0.a + (a1.a - a0.a) * w1 + (a2.a - a0.a) * w2);
+        }
+        if (need_z)
+            for (int i = 0; i < n; ++i) g_zs[i] = depth(a0.z + (a1.z - a0.z) * g_w1[i] + (a2.z - a0.z) * g_w2[i], zmaxd);
+        if (T != TNone) {
+            for (int i = 0; i < n; ++i) {
+                const float w0 = g_w0[i], w1 = g_w1[i], w2 = g_w2[i];
+                const float ss = a0.s * w0 + a1.s * w1 + a2.s * w2;
+                const float tt = a0.t * w0 + a1.t * w1 + a2.t * w2;
+                float u, vv;
+                if (s.fst) {
+                    u = ss / 16.0f;
+                    vv = tt / 16.0f;
+                } else {
+                    const float qi = a0.q * w0 + a1.q * w1 + a2.q * w2;
+                    const float qq = qi != 0.0f ? qi : 1.0f;
+                    u = ss / qq * tw;
+                    vv = tt / qq * th;
+                }
+                std::uint32_t t;
+                if (Bi) {
+                    u -= 0.5f;
+                    vv -= 0.5f;
+                    const int x0i = floor_int(u), y0i = floor_int(vv);
+                    const float fx = u - static_cast<float>(x0i), fy = vv - static_cast<float>(y0i);
+                    const std::uint32_t xa = static_cast<std::uint32_t>(wrap_coord(x0i, 1 << s.tw, s.wms, s.minu, s.maxu));
+                    const std::uint32_t ya = static_cast<std::uint32_t>(wrap_coord(y0i, 1 << s.th, s.wmt, s.minv, s.maxv));
+                    const std::uint32_t xb = static_cast<std::uint32_t>(wrap_coord(x0i + 1, 1 << s.tw, s.wms, s.minu, s.maxu));
+                    const std::uint32_t yb = static_cast<std::uint32_t>(wrap_coord(y0i + 1, 1 << s.th, s.wmt, s.minv, s.maxv));
+                    const std::uint32_t base0 = tex.t.row_base(ya), *row0 = tex.t.row(ya), base1 = tex.t.row_base(yb), *row1 = tex.t.row(yb);
+                    t = bilerp(texel<T>(tex, base0, row0, xa), texel<T>(tex, base0, row0, xb), texel<T>(tex, base1, row1, xa), texel<T>(tex, base1, row1, xb), fx, fy);
+                } else {
+                    const std::uint32_t tx = static_cast<std::uint32_t>(wrap_coord(floor_int(u), 1 << s.tw, s.wms, s.minu, s.maxu));
+                    const std::uint32_t ty = static_cast<std::uint32_t>(wrap_coord(floor_int(vv), 1 << s.th, s.wmt, s.minv, s.maxv));
+                    t = texel<T>(tex, tex.t.row_base(ty), tex.t.row(ty), tx);
+                }
+                g_ts[i] = t;
+            }
+            for (int i = 0; i < n; ++i) {
+                modulate(tex, g_ts[i], g_r[i], g_g[i], g_b[i], g_a[i]);
+            }
+        }
+        if (s.fge)
+            for (int i = 0; i < n; ++i) fog(static_cast<int>(a0.f + (a1.f - a0.f) * g_w1[i] + (a2.f - a0.f) * g_w2[i]), s.fogcol, g_r[i], g_g[i], g_b[i]);
+        out(o, static_cast<std::uint32_t>(y), n, 1);
+    }
+}
+
+// Draws the primitive and returns true, or returns false for plot() to draw it.
+bool draw(const Setup &s, std::uint32_t prim, const Vertex *v, int count) {
+    const bool tri = prim >= 3 && prim <= 5;
+    if (!(tri && count >= 3) && prim != 6) return false;
+    if (!g_on || s.date || g_probe.on || (s.tme && s.mip)) return false;
+    Fb f;
+    switch (s.fpsm) {
+    case PSMCT32: f = F32; break;
+    case PSMCT24: f = F24; break;
+    case PSMCT16: case PSMCT16S: f = F16; break;
+    default: return false;
+    }
+    Zb z = ZOff;
+    if (s.zte) {
+        switch (s.zpsm) {
+        case PSMZ32: z = Z32; break;
+        case PSMZ24: z = Z24; break;
+        case PSMZ16: case PSMZ16S: z = Z16; break;
+        default: return false;
+        }
+        if (s.ztst == 0) return true; // no pixel passes
+    }
+    Tex t = TNone;
+    if (s.tme) {
+        switch (s.tpsm) {
+        case PSMCT32: t = T32; break;
+        case PSMCT24: t = T24; break;
+        case PSMCT16: case PSMCT16S: t = T16; break;
+        case PSMT8: t = T8; break;
+        case PSMT4: t = T4; break;
+        default: return false;
+        }
+    }
+    const Swizzle &sw = swizzle();
+    Out o;
+    o.mem = memory();
+    o.fb = f == F16 ? surface(&(s.fpsm == PSMCT16 ? sw.ct16 : sw.ct16s)[0][0], 6, 6, s.fbp, s.fbw) : surface(&sw.ct32[0][0], 6, 5, s.fbp, s.fbw);
+    if (z == Z16) o.zb = surface(&(s.zpsm == PSMZ16 ? sw.z16 : sw.z16s)[0][0], 6, 6, s.zbp, s.fbw);
+    else if (z != ZOff) o.zb = surface(&sw.z32[0][0], 6, 5, s.zbp, s.fbw);
+    o.fbmsk = s.fbmsk;
+    o.ate = s.ate;
+    o.zmsk = s.zmsk;
+    o.pabe = s.pabe;
+    o.colclamp = s.colclamp;
+    o.fba = s.fba;
+    o.atst = s.atst;
+    o.afail = s.afail;
+    o.ztst = s.ztst;
+    o.aref = s.aref;
+    o.a = s.a, o.b = s.b, o.c = s.c, o.d = s.d;
+    o.fix = s.fix;
+    const Blend bl = !s.abe ? BOff : (s.a == 0 && s.b == 1 && s.c == 0 && s.d == 1) ? BStd : BAny;
+    const OutRow out = f == F32 ? pick_z<F32>(z, bl, s.ate) : f == F24 ? pick_z<F24>(z, bl, s.ate) : pick_z<F16>(z, bl, s.ate);
+    Texture tex;
+    tex.mem = o.mem;
+    tex.ta0 = s.ta0;
+    tex.ta1 = s.ta1;
+    tex.aem = s.aem;
+    tex.clut = s.clut;
+    tex.clut32 = s.cpsm == PSMCT32 || s.cpsm == PSMCT24;
+    tex.tcc = s.tcc;
+    tex.tfx = s.tfx;
+    switch (t) {
+    case T32: case T24: tex.t = surface(&sw.ct32[0][0], 6, 5, s.tbp, s.tbw); break;
+    case T16: tex.t = surface(&(s.tpsm == PSMCT16 ? sw.ct16 : sw.ct16s)[0][0], 6, 6, s.tbp, s.tbw); break;
+    case T8: tex.t = surface(&sw.t8[0][0], 7, 6, s.tbp, s.tbw); break;
+    case T4:
+        tex.t = surface(&sw.t4[0][0], 7, 7, s.tbp, s.tbw);
+        for (std::uint32_t i = 0; i < 16; ++i) {
+            const std::uint32_t e = s.clut[((s.csa & 15u) * 16u + i) & 511u];
+            tex.pal[i] = tex.clut32 ? e : expand16(e, s);
+        }
+        break;
+    default: break;
+    }
+    const std::uint32_t zmax = z_max(s.zpsm);
+    const bool bi = s.bilinear;
+    if (tri) {
+        const bool need_z = z != ZOff;
+        switch (t) {
+        case TNone: triangle<TNone, false>(s, v, o, out, tex, zmax, need_z); break;
+        case T32: (bi ? triangle<T32, true> : triangle<T32, false>)(s, v, o, out, tex, zmax, need_z); break;
+        case T24: (bi ? triangle<T24, true> : triangle<T24, false>)(s, v, o, out, tex, zmax, need_z); break;
+        case T16: (bi ? triangle<T16, true> : triangle<T16, false>)(s, v, o, out, tex, zmax, need_z); break;
+        case T8: (bi ? triangle<T8, true> : triangle<T8, false>)(s, v, o, out, tex, zmax, need_z); break;
+        case T4: (bi ? triangle<T4, true> : triangle<T4, false>)(s, v, o, out, tex, zmax, need_z); break;
+        }
+    } else {
+        switch (t) {
+        case TNone: sprite<TNone, false>(s, v, o, out, tex, zmax); break;
+        case T32: (bi ? sprite<T32, true> : sprite<T32, false>)(s, v, o, out, tex, zmax); break;
+        case T24: (bi ? sprite<T24, true> : sprite<T24, false>)(s, v, o, out, tex, zmax); break;
+        case T16: (bi ? sprite<T16, true> : sprite<T16, false>)(s, v, o, out, tex, zmax); break;
+        case T8: (bi ? sprite<T8, true> : sprite<T8, false>)(s, v, o, out, tex, zmax); break;
+        case T4: (bi ? sprite<T4, true> : sprite<T4, false>)(s, v, o, out, tex, zmax); break;
+        }
+    }
+    return true;
+}
+
+}
+
 }
 
 Probe g_probe;
+
+void set_fast(bool on) { fast::g_on = on; }
+bool fast_enabled() { return fast::g_on; }
 
 void reset() {}
 

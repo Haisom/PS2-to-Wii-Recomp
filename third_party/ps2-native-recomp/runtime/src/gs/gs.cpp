@@ -497,6 +497,11 @@ void mip_levels(const Context &c, std::uint32_t bp[7], std::uint32_t bw[7]) {
     }
 }
 
+const Swizzle &swizzle() {
+    static const Swizzle tables{g_off32, g_offz32, g_off16, g_off16s, g_offz16, g_offz16s, g_off8, g_off4};
+    return tables;
+}
+
 std::uint32_t address32(std::uint32_t bp, std::uint32_t bw, std::uint32_t x, std::uint32_t y) {
     return wrap(page_address(bp, bw, x, y, 64, 32) + g_off32[y & 31][x & 63]);
 }
@@ -2262,6 +2267,42 @@ bool present(const DisplayRegs &r) {
 
 bool display(std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height) { return display(display_regs(), rgba, width, height); }
 
+namespace {
+
+// display()'s read-out for the colour formats, as read_pixel reads them: the page row and the swizzle
+// table's row are found once a line, and a line shown twice (a field) is copied.
+bool read_out(std::uint32_t psm, std::uint32_t bp, std::uint32_t bw, std::uint32_t dbx, std::uint32_t dby, std::uint32_t width, std::uint32_t height, bool halved,
+              std::uint32_t *out) {
+    const bool wide = psm == PSMCT32 || psm == PSMCT24;
+    if (!wide && psm != PSMCT16 && psm != PSMCT16S) return false;
+    const std::uint32_t per_row = std::max<std::uint32_t>(1, bw) * 8192u;
+    const std::uint32_t keep = psm == PSMCT24 ? 0xFFFFFFu : 0xFFFFFFFFu;
+    for (std::uint32_t y = 0; y < height; ++y) {
+        std::uint32_t *line = out + static_cast<std::size_t>(y) * width;
+        if (halved && (y & 1u)) {
+            std::memcpy(line, line - width, width * sizeof *line);
+            continue;
+        }
+        const std::uint32_t sy = dby + (halved ? y / 2 : y);
+        if (wide) {
+            const std::uint32_t base = bp * 256 + (sy / 32) * per_row;
+            const std::uint32_t *row = g_off32[sy & 31];
+            for (std::uint32_t x = 0, sx = dbx; x < width; ++x, ++sx)
+                line[x] = (get<std::uint32_t>(base + (sx / 64) * 8192u + row[sx & 63]) & keep) | 0xFF000000u;
+        } else {
+            const std::uint32_t base = bp * 256 + (sy / 64) * per_row;
+            const std::uint32_t *row = psm == PSMCT16 ? g_off16[sy & 63] : g_off16s[sy & 63];
+            for (std::uint32_t x = 0, sx = dbx; x < width; ++x, ++sx) {
+                const std::uint32_t c = get<std::uint16_t>(base + (sx / 64) * 8192u + row[sx & 63]);
+                line[x] = ((c & 0x1Fu) << 3) | ((c & 0x3E0u) << 6) | ((c & 0x7C00u) << 9) | 0xFF000000u;
+            }
+        }
+    }
+    return true;
+}
+
+}
+
 bool display(const DisplayRegs &r, std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height) {
     const int circuit = (r.pmode & 2u) ? 1 : (r.pmode & 1u) ? 0 : -1;
     if (circuit < 0) return false;
@@ -2302,6 +2343,7 @@ bool display(const DisplayRegs &r, std::vector<std::uint32_t> &rgba, std::uint32
     }
 #endif
     rgba.resize(static_cast<std::size_t>(width) * height);
+    if (!raster::fast_enabled() || !read_out(psm, fbp * 32, fbw, dbx, dby, width, height, halved, rgba.data()))
     for (std::uint32_t y = 0; y < height; ++y)
         for (std::uint32_t x = 0; x < width; ++x) {
             std::uint32_t c = read_pixel(psm, fbp * 32, fbw, dbx + x, dby + (halved ? y / 2 : y));
@@ -2367,6 +2409,10 @@ bool copy_frame(const DisplayRegs &r, std::vector<std::uint32_t> &rgba, std::uin
     }
     static const bool weave_off = std::getenv("PS2_NO_DEINTERLACE") != nullptr;
     const bool blend = (r.smode2 & 3u) == 3u && !weave_off;
+    if (!blend) {
+        previous = rgba;
+        return true;
+    }
     for (std::size_t i = 0; i < rgba.size(); ++i) {
         const std::uint32_t c = rgba[i];
         if (blend) rgba[i] = (c & previous[i]) + (((c ^ previous[i]) & 0xFEFEFEFEu) >> 1);
