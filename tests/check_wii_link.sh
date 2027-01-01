@@ -26,4 +26,7 @@ make -s -j"$jobs" -f wii-runner/Makefile CXX=powerpc-eabi-g++ PS2WII_BUILD_ROOT=
     { grep -E 'error|undefined|Error' "$scratch/make.log" | head -40; exit 1; }
 dol=$scratch/build/ps2wii-strict-aot-probe.dol
 [ "$(stat -c %s "$dol")" -gt 256 ] || { echo "The DOL has no payload"; exit 1; }
+# The SD card's cache must be the fixed one, not libfat's own (wii/wl/platform/wii/dvm_cache_fix.c).
+map=$scratch/build/ps2wii-strict-aot-probe.map
+grep -q 'dvm_cache_fix' "$map" && ! grep -q 'libfat.a(dvm_cache' "$map" || { echo "The SD card's cache is not the fixed one"; exit 1; }
 echo "Linked the synthetic Wii program: $(stat -c %s "$dol") bytes"

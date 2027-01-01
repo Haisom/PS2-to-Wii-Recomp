@@ -823,6 +823,13 @@ void line(const Setup &s, const Vertex *v) {
 }
 
 
+#if defined(PS2_GS_NO_ROWS)
+// A build that has the software rasteriser only to link (the GX runner on the Wii): without the paths below, 400 KB of code.
+namespace fast {
+bool g_on = false;
+bool draw(const Setup &, std::uint32_t, const Vertex *, int) { return false; }
+}
+#else
 // Fast paths. Sprites and triangles in the common states are drawn a row at a time instead of one plot()
 // a pixel: what plot() works out again for every pixel (the formats' cases, the page and the row of the
 // swizzle table, a sprite's texture column) is worked out once a primitive, a row or a column, and the
@@ -1465,6 +1472,7 @@ bool draw(const Setup &s, std::uint32_t prim, const Vertex *v, int count) {
 }
 
 }
+#endif
 
 }
 

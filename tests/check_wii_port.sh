@@ -55,4 +55,7 @@ for elf in ps2wii ps2wii_loader; do
     [ "$("$DEVKITPRO/devkitPPC/bin/powerpc-eabi-nm" "$found" | grep -cE ' [DGd] __myArena2(Lo|Hi)$')" -eq 2 ] ||
         { echo "$elf: MEM2's heap bounds are not the linker script's"; exit 1; }
 done
+# The SD card's cache must be the fixed one, not libfat's own (wii/wl/platform/wii/dvm_cache_fix.c).
+map=$(find "$scratch/wii" -name 'ps2wii*.map' ! -name '*loader*' | head -1)
+grep -q 'dvm_cache_fix' "$map" && ! grep -q 'libfat.a(dvm_cache' "$map" || { echo "The SD card's cache is not the fixed one"; exit 1; }
 echo "Linked the Wii runner and its loader: $(stat -c %s "$scratch/wii/ps2wii.dol") and $(stat -c %s "$scratch/wii/ps2wii_loader.dol") bytes"

@@ -7,6 +7,7 @@ This file summarizes third-party code present in the source tree. The applicable
 - `tests/runtime/` contains disc-free tests of ps2-native-recomp by Samir Nuri, exoteric33 and contributors (MIT), as tekken5-wii carries them, changed to run on big-endian hosts too.
 - The row-wise paths of `third_party/ps2-native-recomp/runtime/src/gs/raster.cpp`, `tests/ee/`, `tests/modules/` and `tests/tools/` come from [WiiLibs](https://github.com/wize-logic/WiiLibs) by wize-logic too (MIT); `tests/modules/greatest/` is Scott Vokes's test framework (ISC, its license beside it).
 - `wii/wl/` contains modules of [WiiLibs](https://github.com/wize-logic/WiiLibs) by wize-logic. Its MIT license is preserved at `wii/wl/LICENSE`.
+- `wii/wl/platform/wii/dvm_cache_fix.c` is the disc cache of [libdvm](https://github.com/devkitPro/libdvm) 2.1.0, copyright fincs and devkitPro, with a fix by wize-logic made in [xi-on-anything](https://github.com/ff-on-anything/xi-on-anything). Its Zope Public License 2.1 is preserved beside it as `LICENSE.libdvm`.
 - The runtime's IPU lookup tables retain the Play! BSD-2-Clause-style notice at `third_party/ps2-native-recomp/runtime/src/ipu/NOTICE`.
 - An altered C++ implementation derived from Mark Adler's `puff.c`/`puff.h` retains the upstream distribution notice in `third_party/ps2-native-recomp/runtime/src/gs/gpu/gpu.cpp`.
 - devkitPPC and libogc are external build dependencies and are not vendored here. Their own licenses apply to those tools and libraries.

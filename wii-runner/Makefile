@@ -160,6 +160,8 @@ ifeq ($(strip $(PS2WII_IOP_GENERATED)),)
 RUNNER_SOURCES += $(ROOT)/wii-runner/iop_aot_stub.cpp
 endif
 RUNNER_OBJECTS := $(patsubst $(ROOT)/%.cpp,$(BUILD_DIR)/%.o,$(RUNNER_SOURCES))
+# The SD card's cache with a fix for lost writes, in place of libfat.a's (the file says which).
+RUNNER_OBJECTS += $(BUILD_DIR)/wii/wl/platform/wii/dvm_cache_fix.o
 
 ifeq ($(CODE_OVERLAYS),1)
 GAME_OBJECTS := $(wildcard $(PS2WII_GAME_OBJECTS)/unit_*.o) $(PS2WII_GAME_OBJECTS)/table.o
@@ -194,6 +196,10 @@ all: $(TARGET).dol
 $(BUILD_DIR)/%.o: $(ROOT)/%.cpp
 	@mkdir -p $(dir $@)
 	$(CXX) $(MACHDEP) $(WII_CXXFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/%.o: $(ROOT)/%.c
+	@mkdir -p $(dir $@)
+	$(DEVKITPPC)/bin/powerpc-eabi-gcc $(MACHDEP) -O2 -ffunction-sections -I$(DEVKITPRO)/libogc/include -c $< -o $@
 
 $(BUILD_DIR)/%.o: $(ROOT)/%.S
 	@mkdir -p $(dir $@)
