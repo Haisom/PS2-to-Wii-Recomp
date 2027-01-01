@@ -38,6 +38,10 @@ struct AxisPress {
 };
 
 struct Options {
+    // Interrupts that are pending when the program turns them back on are taken right there (kernel.cpp, take_pending). A
+    // transfer is over as soon as it is started here, so a game that starts one with interrupts off and then notes the time
+    // has its handlers run before that note, which they never do on a console. false: they wait for the next safe point.
+    bool interrupts_at_ei = true;
     bool trace_syscalls = false;
     bool trace_io = false;
     bool trace_threads = false;

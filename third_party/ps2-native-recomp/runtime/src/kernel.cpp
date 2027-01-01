@@ -1834,7 +1834,7 @@ std::uint32_t mfc0(Cpu &c, std::uint32_t reg, std::uint32_t) {
 void mtc0(Cpu &c, std::uint32_t reg, std::uint32_t value) {
     const bool was = kernel::interrupts_enabled();
     c.cop0[reg] = value;
-    if (reg == 12 && !was) kernel::take_pending(c);
+    if (reg == 12 && !was && g_options.interrupts_at_ei) kernel::take_pending(c);
 }
 
 std::uint32_t eret(Cpu &c) {
@@ -1850,7 +1850,7 @@ std::uint32_t eret(Cpu &c) {
 void set_interrupts(Cpu &c, bool enabled) {
     const bool was = kernel::interrupts_enabled();
     c.cop0[12] = enabled ? (c.cop0[12] | 0x10000u) : (c.cop0[12] & ~0x10000u);
-    if (enabled && !was) kernel::take_pending(c);
+    if (enabled && !was && g_options.interrupts_at_ei) kernel::take_pending(c);
 }
 
 }
