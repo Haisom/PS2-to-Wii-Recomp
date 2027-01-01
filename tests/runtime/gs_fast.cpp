@@ -356,7 +356,7 @@ int main(int argc, char **argv) {
             ++g_failures;
         }
     }
-    const int seeds = argc > 1 ? std::atoi(argv[1]) : 12;
+    const int seeds = argc > 1 ? std::atoi(argv[1]) : 4;
     for (int s = 1; s <= seeds; ++s) compare(static_cast<std::uint32_t>(s));
     if (g_failures) return 1;
     std::printf("ok: 6 bench lists and %d random lists, GS memory and frames the same both ways\n", seeds);

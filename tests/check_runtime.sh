@@ -18,6 +18,10 @@ suite() {
 cross=-DCMAKE_TOOLCHAIN_FILE="$PWD/wii/cmake/powerpc-linux-gnu.cmake"
 suite runtime host
 suite runtime ppc-be "$cross"
+# (a state file saved on one byte order is the other's, byte for byte)
+"$scratch/runtime-host/state_file" "$scratch/host.state" >/dev/null 2>&1
+qemu-ppc "$scratch/runtime-ppc-be/state_file" "$scratch/ppc-be.state" >/dev/null 2>&1
+cmp "$scratch/host.state" "$scratch/ppc-be.state"
 suite modules host
 suite modules ppc-be "$cross"
 passed() { grep -c ' Passed ' "$scratch/$1.log"; }
