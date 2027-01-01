@@ -104,6 +104,14 @@ register vector programs written by hand, read display lists where the DMA tags 
 
 None of these change what `eerecomp` does without them.
 
+## Check the sound without playing
+
+`PS2_AUDIO_HASH=<file>` writes a hash of the sound a line each second, the same on a PC and a Wii for the whole-number
+mixer (`PS2_SPU2_FLOAT=0`). `PS2_SPU2_TRACE=<prefix>` with `PS2_SPU2_TRACE_FRAMES=3910-4100` records what a game gave the
+sound chip in those frames, and `spu2_replay <file> [<times>]` (a test of `tests/runtime`) runs the chip alone on it, says
+whether output, registers and memory are the recorded run's, and how long it took. A recording holds the game's sound: keep
+it outside Git.
+
 ## Tools
 
 | Tool | What it does |

@@ -1,4 +1,5 @@
 #include "spu2.hpp"
+#include "spu2_trace.hpp"
 
 #include "hw.hpp"
 #include "iop.hpp"
@@ -7,6 +8,7 @@
 #include "ps2/os.hpp"
 
 #include "ps2/state.hpp"
+#include "ps2/system.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -183,6 +185,13 @@ bool g_heard = true;
 bool g_float = false;  // what is heard is worked out in floats (the float path, below)
 bool g_tick_pending = false;
 std::uint64_t g_first_tick = 0, g_last_tick = 0;
+std::int32_t g_last_echo[2][2] = {};  // the whole-number reverb's last step, for the sample halfway to the next
+trace::Recorder g_trace;
+
+// (a replay runs the chip alone: what it would ask of the rest of the IOP is left out)
+void later(std::uint64_t at, const kernel::Job &job) {
+    if (!g_trace.replaying) kernel::schedule(at, job);
+}
 
 // ---- what the problem report (F9) says about the sound (summary() at the end of this file) ----
 // A few relaxed atomics that only the emulation thread writes (the key on/off registers, the DMA and the sound tick all run there) and
@@ -318,7 +327,7 @@ void check_irq(std::uint32_t address, std::uint32_t words) {
         static const bool trace = std::getenv("PS2_TRACE_SPU2") != nullptr;
         if (trace) std::fprintf(stderr, "[spu2] core %d irq at 0x%05X (access 0x%05X+%u) time %llu\n", static_cast<int>(&k - g_cores), k.irqa, address, words,
                                 static_cast<unsigned long long>(kernel::now()));
-        hw::raise_interrupt(kSpuLine);
+        if (!g_trace.replaying) hw::raise_interrupt(kSpuLine);
     }
 }
 
@@ -924,6 +933,7 @@ void feed_input(int core) {
                 std::fclose(f);
             }
         }
+        g_trace.reads(t.madr, chunk);
         for (std::uint32_t i = 0; i < frames; ++i) {
             const std::int16_t l = ps2::load<std::int16_t>(src + i * 2);
             const std::int16_t r = ps2::load<std::int16_t>(src + chunk / 2 + i * 2);
@@ -943,11 +953,11 @@ void feed_input(int core) {
         // next piece each time 256 samples of its input buffer have played. Drivers read it to see how far a looping stream has got
         // (libsd's BlockTransStatus); GTA Vice City's sound driver times the chip with it at start-up (issue 100). Only the
         // newest transfer shows there: an older one still queued ahead of it is not what the register holds.
-        if (t.channel >= 0 && k.transfers.size() == 1) hw::dma_progress(static_cast<unsigned>(t.channel), t.madr);
+        if (t.channel >= 0 && k.transfers.size() == 1 && !g_trace.replaying) hw::dma_progress(static_cast<unsigned>(t.channel), t.madr);
         if (!t.bytes) {
             const int channel = t.channel;
             k.transfers.pop_front();
-            if (channel >= 0) kernel::schedule(kernel::now() + 32, kernel::Job{kernel::kJobDmaDone, static_cast<std::uint32_t>(channel)});
+            if (channel >= 0) later(kernel::now() + 32, kernel::Job{kernel::kJobDmaDone, static_cast<std::uint32_t>(channel)});
         }
     }
 }
@@ -1277,8 +1287,12 @@ void note_batch(const std::int32_t (&peak_pre)[2], std::int32_t peak_out) {
     bump(g_totals.batches);
 }
 
+void trace_tick();
+
 void tick() {
     const cost::Timer time_it(cost::kSpuTick);
+    if (!g_trace.windows.empty()) trace_tick();
+    trace::Call call(g_trace, 'T');
     std::int16_t out[kBatch * 2];
     std::int16_t rings[2][8][kBatch] = {};
     const auto finish = [&] {
@@ -1286,13 +1300,14 @@ void tick() {
         write_rings(1, rings[1]);
         if (!g_first_tick) g_first_tick = kernel::now();
         g_last_tick = kernel::now();
+        if (g_trace.watching()) g_trace.take(out, kBatch);
         g_chip_wav.write(out, kBatch);
         g_out_wav.write(out, kBatch);
         if (g_sink) g_sink(out, kBatch);
         feed_input(0);
         feed_input(1);
         g_next_tick += kBatch * kCyclesPerSample;
-        kernel::schedule(g_next_tick, kernel::Job{kernel::kJobSpuTick});
+        later(g_next_tick, kernel::Job{kernel::kJobSpuTick});
     };
     if (!g_heard) {
         std::memset(out, 0, sizeof out);
@@ -1324,7 +1339,6 @@ void tick() {
         return;
     }
     std::int32_t sum[2][kBatch][2] = {}, wet[2][kBatch][2] = {}, echo[2][kBatch][2] = {};
-    static std::int32_t last_echo[2][2] = {};
     static const bool count = std::getenv("PS2_SPU2_COUNT") != nullptr;
     static std::uint64_t ticks = 0, active = 0, phases[5] = {};
     for (int c = 0; c < 2; ++c) {
@@ -1351,7 +1365,7 @@ void tick() {
         for (unsigned n = 0; n < kBatch; ++n)
             render_input(c, route, sum[c][n], wet[c][n], c ? unused[0] : rings[0][0][n], c ? unused[1] : rings[0][1][n]);
         if (route.reverb) {
-            run_reverb(g_cores[c], g_next_tick / (2 * kCyclesPerSample), wet[c], echo[c], last_echo[c]);
+            run_reverb(g_cores[c], g_next_tick / (2 * kCyclesPerSample), wet[c], echo[c], g_last_echo[c]);
             for (unsigned n = 0; n < kBatch; ++n) {
                 rings[c][6][n] = clamp16(wet[c][n][0]);
                 rings[c][7][n] = clamp16(wet[c][n][1]);
@@ -1388,7 +1402,7 @@ void keep_ticking() {
     if (g_tick_pending) return;
     g_tick_pending = true;
     g_next_tick = kernel::now() + kBatch * kCyclesPerSample;
-    kernel::schedule(g_next_tick, kernel::Job{kernel::kJobSpuTick});
+    later(g_next_tick, kernel::Job{kernel::kJobSpuTick});
 }
 
 std::uint32_t set_hi(std::uint32_t address, std::uint32_t v) { return ((v & 0xFu) << 16) | (address & 0xFFFFu); }
@@ -1653,7 +1667,9 @@ void reset() {
 #if defined(PS2WII_WII)
     ps2wii_trace_stage("iop_spu2_ram_clear_done");
 #endif
+    trace_stop();
     for (Core &k : g_cores) k = Core{};
+    std::memset(g_last_echo, 0, sizeof g_last_echo);
     std::memset(g_block_end, 0, sizeof g_block_end);
     g_spdif_out = g_spdif_mode = g_spdif_media = 0;
     g_next_tick = 0;
@@ -1677,16 +1693,24 @@ void reset() {
     const bool to_file = !out.empty() && out != chip && !g_sink && g_out_wav.open(out);
     if (to_file) std::fprintf(stderr, "[spu2] writing the sound to %s (no sound device)\n", out.c_str());
     g_heard = g_sink || !chip.empty() || to_file || os::env("PS2_SPU2_MIX") == "1";
+    // (once: a machine reset goes on with the same hash and windows)
+    static const bool read_environment = (g_trace.from_environment(), true);
+    static_cast<void>(read_environment);
+    if (g_trace.hash_file || !g_trace.windows.empty()) g_heard = true;
 #if defined(PS2WII_WII)
     ps2wii_trace_stage("iop_spu2_reset_done");
 #endif
 }
 
-void restart_ticks() { g_tick_pending = false; }
+void restart_ticks() {
+    trace_stop();  // (the next tick is timed by the IOP's clock, which a trace does not hold)
+    g_tick_pending = false;
+}
 
 std::uint16_t *ram() { return g_ram.data(); }
 
-std::uint32_t read(std::uint32_t a, unsigned size) {
+namespace {
+std::uint32_t read_part(std::uint32_t a, unsigned size) {
     keep_ticking();
     const std::uint32_t off = a & 0x7FEu;
     std::uint32_t value = 0;
@@ -1694,11 +1718,29 @@ std::uint32_t read(std::uint32_t a, unsigned size) {
     else if (off < 0x7B0u) {
         if (const std::uint16_t *reg = master_reg((off - 0x760u) / 0x28, (off - 0x760u) % 0x28)) value = *reg;
     } else value = read_global(off);
-    if (size == 4) value |= read(a + 2, 2) << 16;
+    if (size == 4) value |= read_part(a + 2, 2) << 16;
+    return value;
+}
+}
+
+std::uint32_t read(std::uint32_t a, unsigned size) {
+    trace::Call call(g_trace, 'R');
+    const std::uint32_t value = read_part(a, size);
+    if (call.on) {
+        g_trace.call.u32(a);
+        g_trace.call.u8(size);
+        g_trace.call.u32(value);
+    }
     return value;
 }
 
 void write(std::uint32_t a, std::uint32_t v, unsigned size) {
+    trace::Call call(g_trace, 'W');
+    if (call.on) {
+        g_trace.call.u32(a);
+        g_trace.call.u32(v);
+        g_trace.call.u8(size);
+    }
     keep_ticking();
     if (size == 4) {
         write(a, v & 0xFFFFu, 2);
@@ -1737,6 +1779,14 @@ void align_input(Core &k) {
 }
 
 void dma(int core, std::uint32_t madr, std::uint32_t words, bool to_spu, int channel) {
+    trace::Call call(g_trace, 'D');
+    if (call.on) {
+        g_trace.call.u8(static_cast<std::uint32_t>(core));
+        g_trace.call.u32(madr);
+        g_trace.call.u32(words);
+        g_trace.call.u8(to_spu);
+        g_trace.call.u32(static_cast<std::uint32_t>(channel));
+    }
     keep_ticking();
     Core &k = g_cores[core];
     if (to_spu && (k.admas & (1u << core))) {
@@ -1749,7 +1799,10 @@ void dma(int core, std::uint32_t madr, std::uint32_t words, bool to_spu, int cha
         return;
     }
     const std::uint32_t halfwords = words * 2;
-    if (to_spu) check_irq(k.tsa, halfwords);
+    if (to_spu) {
+        g_trace.reads(madr, words * 4);
+        check_irq(k.tsa, halfwords);
+    }
     for (std::uint32_t i = 0; i < halfwords; ++i) {
         std::uint16_t *spu = &g_ram[(k.tsa + i) & kRamMask];
         if (to_spu) *spu = load<std::uint16_t>(ram_ptr(madr + i * 2));
@@ -1762,13 +1815,15 @@ void dma(int core, std::uint32_t madr, std::uint32_t words, bool to_spu, int cha
         bump(g_totals.uploads[core]);
         stamp(g_totals.last_upload[core]);
     }
-    if (channel >= 0) kernel::schedule(kernel::now() + 64 + words / 4, kernel::Job{kernel::kJobDmaDone, static_cast<std::uint32_t>(channel)});
+    if (channel >= 0) later(kernel::now() + 64 + words / 4, kernel::Job{kernel::kJobDmaDone, static_cast<std::uint32_t>(channel)});
 }
 
 // The game stopped the DMA channel of the core (the start bit written as 0): the auto-DMA blocks that were still waiting to go into the
 // input buffer are dropped, as the stopped channel would not have sent them. Without this the old blocks stay in the queue, play ahead of
 // the blocks of the next transfer and keep the stream one block off for as long as the game streams.
 void dma_stop(int core) {
+    trace::Call call(g_trace, 'S');
+    if (call.on) g_trace.call.u8(static_cast<std::uint32_t>(core));
     Core &k = g_cores[core];
     static const bool trace_adma = std::getenv("PS2_TRACE_ADMA") != nullptr;
     if (trace_adma && !k.transfers.empty())
@@ -1856,6 +1911,161 @@ void state(ps2::state::Stream &s) {
     s.pod(g_spdif_media);
     s.pod(g_next_tick);
     s.pod(g_tick_pending);
+}
+
+}
+
+// The records of spu2_trace.hpp: a window's start, its end, and its replay.
+namespace ps2::iop::spu2 {
+
+namespace {
+
+// What the mixer goes on from that a save state leaves out: it starts those afresh, a replay must not.
+void rest_of_state(ps2::state::Stream &s) {
+    for (auto &core : g_block_end)
+        for (auto &voice : core)
+            for (bool &end : voice) s.pod(end);
+    for (Core &k : g_cores) s.pod(k.statx_settling);
+    s.pod(g_last_echo);
+    for (FloatReverb &f : g_float_reverb) {
+        s.pod(f.start);
+        s.pod(f.size);
+        s.pod(f.last);
+        s.vec(f.ring);
+        if (s.loading()) f.known = false;
+    }
+}
+
+std::uint32_t state_hash() {
+    trace::HashOut out;
+    state(out);
+    rest_of_state(out);
+    return out.hash.h;
+}
+
+// at the start of a tick: the windows PS2_SPU2_TRACE_FRAMES names
+void trace_tick() {
+    const std::uint64_t frame = ps2::frame_count();
+    if (g_trace.file && g_trace.to && frame >= g_trace.to) trace_stop();
+    if (!g_trace.file && g_trace.next < g_trace.windows.size() && frame >= g_trace.windows[g_trace.next].from) {
+        const trace::Window w = g_trace.windows[g_trace.next++];
+        if (frame < w.to && trace_start(g_trace.prefix + "." + std::to_string(w.from) + ".bin")) g_trace.to = w.to;
+    }
+    if (g_trace.file && frame != g_trace.frame) {
+        g_trace.frame = frame;
+        trace::Bytes o;
+        o.u8('F');
+        o.u64(frame);
+        g_trace.write(o);
+    }
+}
+
+}
+
+bool trace_start(const std::string &path) {
+    trace_stop();
+    g_trace.file = os::open(path, "wb");
+    if (!g_trace.file) {
+        std::fprintf(stderr, "[spu2] cannot write %s\n", path.c_str());
+        return false;
+    }
+    g_trace.output = {};
+    g_trace.ticks = g_trace.to = 0;
+    g_trace.frame = ~0ull;
+    g_trace.depth = 0;
+    trace::Bytes o;
+    for (int i = 0; i < 8; ++i) o.u8(static_cast<std::uint8_t>(trace::kMagic[i]));
+    o.u32(kBatch);
+    o.u8(g_float);
+    o.u8(g_reverb_off);
+    o.u64(ps2::frame_count());
+    g_trace.write(o);
+    trace::FileOut out(g_trace.file);
+    state(out);
+    rest_of_state(out);
+    return true;
+}
+
+void trace_stop() {
+    if (!g_trace.file) return;
+    trace::Bytes o;
+    o.u8('E');
+    o.u32(g_trace.output.h);
+    o.u64(g_trace.ticks);
+    o.u32(state_hash());
+    g_trace.write(o);
+    std::fclose(g_trace.file);
+    g_trace.file = nullptr;
+}
+
+ReplayResult replay(const std::uint8_t *data, std::size_t size, std::uint64_t max_ticks) {
+    ReplayResult r;
+    trace_stop();
+    const bool was_heard = g_heard, was_float = g_float, was_reverb_off = g_reverb_off;
+    g_trace.replaying = true;
+    g_trace.output = {};
+    g_trace.ticks = 0;
+    try {
+        trace::Reader in{data, data + size};
+        for (int i = 0; i < 8; ++i)
+            if (in.u8() != static_cast<std::uint8_t>(trace::kMagic[i])) throw std::runtime_error("not a sound chip trace");
+        if (const std::uint32_t batch = in.u32(); batch != kBatch)
+            throw std::runtime_error("recorded " + std::to_string(batch) + " samples at a time, this build makes " + std::to_string(kBatch));
+        g_heard = true;
+        g_float = r.in_floats = in.u8() != 0;
+        g_reverb_off = in.u8() != 0;
+        r.first_frame = in.u64();
+        trace::ReaderIn from(in);
+        state(from);
+        rest_of_state(from);
+        while (!r.complete && g_trace.ticks < max_ticks) {
+            switch (in.u8()) {
+            case 'M': {
+                const std::uint32_t madr = in.u32(), bytes = in.u32();
+                in.need(bytes);
+                for (std::uint32_t i = 0; i < bytes; ++i) *ram_w(madr + i, 1) = *in.p++;
+                break;
+            }
+            case 'W': {
+                const std::uint32_t a = in.u32(), v = in.u32();
+                write(a, v, in.u8());
+                break;
+            }
+            case 'R': {
+                const std::uint32_t a = in.u32(), width = in.u8();
+                if (read(a, width) != in.u32()) ++r.read_mismatches;
+                break;
+            }
+            case 'D': {
+                const int core = static_cast<int>(in.u8() & 1u);
+                const std::uint32_t madr = in.u32(), words = in.u32();
+                const bool to_spu = in.u8() != 0;
+                dma(core, madr, words, to_spu, static_cast<int>(in.u32()));
+                break;
+            }
+            case 'S': dma_stop(static_cast<int>(in.u8() & 1u)); break;
+            case 'T': tick(); break;
+            case 'F': in.u64(); break;
+            case 'E':
+                r.recorded_output = in.u32();
+                r.recorded_ticks = in.u64();
+                r.recorded_state = in.u32();
+                r.complete = true;
+                break;
+            default: throw std::runtime_error("an unknown record in the trace");
+            }
+        }
+    } catch (const std::exception &e) {
+        r.error = e.what();
+    }
+    r.ticks = g_trace.ticks;
+    r.output = g_trace.output.h;
+    r.state = state_hash();
+    g_trace.replaying = false;
+    g_heard = was_heard;
+    g_float = was_float;
+    g_reverb_off = was_reverb_off;
+    return r;
 }
 
 }
