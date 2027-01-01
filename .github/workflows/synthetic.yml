@@ -83,6 +83,7 @@ jobs:
           ### Synthetic Wii program
 
           - Run the runtime's own tests (I/O processor, disc, memory card, SIF, VIF, GIF, vector instructions) on x86-64 and on big-endian PowerPC.
+          - Hold 284 main processor instructions against an independent model on x86-64 and on big-endian PowerPC.
           - Compare the exact vector unit code with the interpreters on x86-64 and on big-endian PowerPC.
           - Compile the whole Wii runtime and runner with devkitPPC and libogc.
           - Link them with the recompiled synthetic boot ELF and package a DOL.
@@ -92,6 +93,7 @@ jobs:
           SUMMARY
           run() { docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/work" ps2wii-dev bash "$1"; }
           run tests/check_runtime.sh
+          run tests/check_ee.sh
           run tests/check_vu.sh
           run tests/check_wii_link.sh
           run tests/check_wii_port.sh
