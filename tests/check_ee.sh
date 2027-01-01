@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The main processor's instructions: a synthetic program (tests/ee) that stores what each of them gives, translated, run on this
-# machine and on big-endian PowerPC under QEMU, and held against an independent model of the processor. No game data is involved.
+# machine and on big-endian PowerPC under QEMU, and held against an independent model of the processor. A second program goes
+# through the DMA, the vector units, VIF, GIF and GS, and must leave the same memory and pictures on both. No game data is involved.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 native=third_party/ps2-native-recomp
@@ -19,6 +20,11 @@ build eerecomp main.cpp analysis.cpp codegen.cpp eerecomp_gen.cpp elf.cpp r5900.
 build vurecomp vurecomp.cpp vurecomp_gen.cpp vufast_gen.cpp &
 wait
 python3 tests/ee/gen_suite.py --out "$scratch/gen" --clang "${CLANG:-clang}" --eerecomp "$scratch/eerecomp" --vurecomp "$scratch/vurecomp"
+python3 tests/ee/machine_program.py "$scratch/machine" "${CLANG:-clang}" >/dev/null
+"$scratch/eerecomp" "$scratch/machine/machine.elf" --out "$scratch/machine/cpp" >>"$log"
+mkdir "$scratch/machine/no_vu"
+"$scratch/vurecomp" "$scratch/machine/no_vu" "$scratch/machine/cpp" >>"$log"
+python3 wii/tools/mkiso.py "$scratch/machine.iso" "$scratch/machine/machine.elf" >/dev/null
 
 check() {
     local name=$1 emulator=$2
@@ -28,7 +34,14 @@ check() {
         cmake --build "$scratch/$name" --target ps2check >>"$log" 2>&1 || fail
     python3 tests/ee/check_suite.py --elf "$scratch/gen/suite.elf" --slots "$scratch/gen/slots.json" --quiet \
         --runner "$scratch/$name/ps2check" --dump "$scratch/$name.dump" ${emulator:+--emulator "$emulator"}
+    # (the same build with the other program in it)
+    cmake -S wii -B "$scratch/$name" -DPS2_GENERATED="$scratch/machine/cpp" >>"$log" 2>&1 &&
+        cmake --build "$scratch/$name" --target ps2check >>"$log" 2>&1 || fail
+    mkdir "$scratch/run-$name"
+    PS2_GS=soft PS2_ONE_THREAD=1 PS2_DUMP="$scratch/run-$name/ram.bin" timeout 600 $emulator "$scratch/$name/ps2check" --disc "$scratch/machine.iso" \
+        --frames 30 --frames-dir "$scratch/run-$name" --frame-every 10 >"$scratch/run-$name/log" 2>&1 || { tail -n 20 "$scratch/run-$name/log"; exit 1; }
 }
 check host ''
 check ppc-be qemu-ppc -DCMAKE_TOOLCHAIN_FILE="$PWD/wii/cmake/powerpc-linux-gnu.cmake"
+python3 tests/ee/check_machine.py "$scratch/run-host" "$scratch/run-ppc-be"
 echo "Passed the main processor's instructions on this machine and on big-endian PowerPC"
