@@ -1008,8 +1008,9 @@ void wl_platform_os_options(const char *dir);
 void wl_platform_mem_options(const char *dir);
 // Only the BATs made exact (the views of exactly MEM1 and MEM2: mem_bats.h), logged as wl_platform_mem_options logs
 // them, for a program that does not call it. After wl_mem_init; where the BATs are not libogc's it leaves them and says
-// so. Needed before a WlCpuTune with spd0 (hwcount.h). Host: nothing.
-void wl_platform_mem_bats_exact(void);
+// so. `code_in_mem2`: code may run anywhere in MEM2, not only in the section linked at its start. Needed before a
+// WlCpuTune with spd0 (hwcount.h). True when the views are exact. Host: nothing, true.
+bool wl_platform_mem_bats_exact(bool code_in_mem2);
 // The console's memory interface reports an access by any master (processor, GP, VI, DI, DSP)
 // between MEM1's end and 64 MB, or one a protected range forbids, by an interrupt (Revolution SDK
 // OS guide 4.2; OSProtectRange). Armed, its faults are counted and the first and last kept; with

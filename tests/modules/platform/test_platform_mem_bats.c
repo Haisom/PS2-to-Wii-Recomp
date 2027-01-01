@@ -64,6 +64,18 @@ TEST bat_mem2_code_gets_the_sdks_8_or_16_mb(void) {
     PASS();
 }
 
+TEST bat_mem2_code_anywhere_ends_with_mem2(void) {
+    WlBatPlan p;
+    uint32_t pa = 0;
+    ASSERT_EQ(WL_OK, wl_bat_plan_exact(24u * MB, 64u * MB, &p));
+    wl_bat_plan_mem2_code_anywhere(&p);
+    ASSERT(wl_bat_maps(p.ibat4, 0x92C684B8u, &pa));
+    ASSERT_EQ(0x12C684B8u, pa);
+    ASSERT(wl_bat_maps(p.ibat4, 0x93FFFFFCu, &pa));
+    ASSERT_FALSE(wl_bat_maps(p.ibat4, 0x94000000u, &pa));
+    PASS();
+}
+
 TEST bat_views_cover_exactly_the_ram(void) {
     WlBatPlan p;
     ASSERT_EQ(WL_OK, wl_bat_plan_exact(24u * MB, 64u * MB, &p));
@@ -342,6 +354,7 @@ TEST mi_ranges(void) {
 SUITE(mem_bats) {
     RUN_TEST(bat_words_are_the_sdks);
     RUN_TEST(bat_mem2_code_gets_the_sdks_8_or_16_mb);
+    RUN_TEST(bat_mem2_code_anywhere_ends_with_mem2);
     RUN_TEST(bat_views_cover_exactly_the_ram);
     RUN_TEST(bat_make_refuses_bad_blocks);
     RUN_TEST(bat_plan_fits_only_libogcs_or_its_own);

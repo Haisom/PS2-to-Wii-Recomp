@@ -813,7 +813,7 @@ static void bats_read(WlBat d[8], WlBat i[8]) {
     (24u * 1024u * 1024u) // (OS guide 3.1 Fig 3-2: physical 0x00000000-0x017FFFFF; HID4_SBE,
                           // libogc spr.h: BATs 4-7, Broadway manual p.65)
 
-static void bats_exact(void) {
+static bool bats_exact(bool code_anywhere) {
     WlBat d[8], i[8];
     WlBatPlan plan;
     const char *why = NULL;
@@ -821,19 +821,21 @@ static void bats_exact(void) {
     if ((hid4 & HID4_SBE) == 0u) {
         WL_LOG_W("MEM", "BATs: HID4 %08x has no BATs 4-7: the cached views left as they are",
                  (unsigned)hid4);
-        return;
+        return false;
     }
     if (wl_bat_plan_exact(MEM1_BYTES, g.mem2_top.mem2_size, &plan) != WL_OK) {
         WL_LOG_W("MEM", "BATs: no exact plan for MEM2 %u MB: the cached views left as they are",
                  (unsigned)(g.mem2_top.mem2_size >> 20));
-        return;
+        return false;
     }
     // (code linked into MEM2: IBAT4 over MEM2's first 8 or 16 MB, as the SDK's OSEnableCodeExecOnMEM2Lo*)
     uint32_t code_end = mem2_code_bytes() != 0u ? (uint32_t)(uintptr_t)__wl_mem2_code_end - 0x90000000u : 0u;
-    if (wl_bat_plan_mem2_code(&plan, code_end) != WL_OK) {
+    if (code_anywhere) {
+        wl_bat_plan_mem2_code_anywhere(&plan);
+    } else if (wl_bat_plan_mem2_code(&plan, code_end) != WL_OK) {
         WL_LOG_E("MEM", "BATs: MEM2's code ends %u KB in, past the SDK's 16 MB: the cached views left as they are",
                  (unsigned)(code_end >> 10));
-        return;
+        return false;
     }
     u32 level = IRQ_Disable();
     bats_read(d, i);
@@ -853,7 +855,7 @@ static void bats_exact(void) {
                  "BATs: %s is not libogc's cached view (DBAT0 %08x DBAT2 %08x DBAT4 %08x): the "
                  "cached views left as they are",
                  why, (unsigned)d[0].upper, (unsigned)d[2].upper, (unsigned)d[4].upper);
-        return;
+        return false;
     }
     bool same = d[0].upper == plan.dbat0.upper && d[0].lower == plan.dbat0.lower &&
                 d[2].upper == plan.dbat2.upper && d[2].lower == plan.dbat2.lower &&
@@ -866,11 +868,12 @@ static void bats_exact(void) {
              same ? "" : " (read back DIFFERENT)", (unsigned)d[0].upper, (unsigned)d[0].lower,
              (unsigned)d[2].upper, (unsigned)d[2].lower, (unsigned)d[4].upper, (unsigned)d[4].lower,
              (unsigned)i[4].upper);
+    return same;
 }
 
-void wl_platform_mem_bats_exact(void) {
+bool wl_platform_mem_bats_exact(bool code_in_mem2) {
     mem2_bounds();
-    bats_exact();
+    return bats_exact(code_in_mem2);
 }
 
 // ---- This file's switches (platform.h wl_platform_mem_options) ----------------------------------
@@ -903,7 +906,7 @@ void wl_platform_mem_options(const char *dir) {
     if (dir != NULL && wl_platform_fs_exists(flag)) {
         WL_LOG_I("MEM", "BATs: libogc's 256 MB cached views kept (batwide)");
     } else {
-        bats_exact();
+        (void)bats_exact(false);
     }
     snprintf(flag, sizeof flag, "%s/nomiguard", dir != NULL ? dir : "");
     wl_platform_mem_watch_arm(!(dir != NULL && wl_platform_fs_exists(flag)));

@@ -1054,8 +1054,8 @@ int main(int argc, char **argv) {
     // --speculate: a load behind a branch not decided yet may go to memory ahead of it (HID0[SPD] cleared). 3% off an Xbox
     // title's frame on a console, in WiiLibs; not measured here, so asked for. First the block address translation
     // covers exactly MEM1 and MEM2, so that no such load of a wild address reaches the bus.
-    tune.spd0 = start_switch(argc, argv, "--speculate");
-    if (tune.spd0) wl_platform_mem_bats_exact();
+    // (the translated code lies in MEM2, far past where the SDK has code there)
+    tune.spd0 = start_switch(argc, argv, "--speculate") && wl_platform_mem_bats_exact(true);
     WlCpuTuneReport tuned{};
     const bool l2_fast = wl_platform_cpu_tune(&tune, &tuned);
     // --poison: the heap's free memory filled with a pattern before anything takes it, as the console leaves it full of

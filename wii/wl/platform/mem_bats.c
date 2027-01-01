@@ -108,6 +108,10 @@ WlResult wl_bat_plan_mem2_code(WlBatPlan *plan, uint32_t code_end) {
     return WL_OK;
 }
 
+void wl_bat_plan_mem2_code_anywhere(WlBatPlan *plan) {
+    plan->ibat4 = plan->dbat4;
+}
+
 // A slot the plan may write: empty, or the cached view the plan itself or libogc puts there.
 static bool slot_fits(WlBat bat, uint32_t ea, uint32_t pa) {
     uint32_t got;

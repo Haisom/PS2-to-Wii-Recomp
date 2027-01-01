@@ -71,6 +71,9 @@ WlResult wl_bat_plan_exact(uint32_t mem1_bytes, uint32_t mem2_bytes, WlBatPlan *
 // MEM2's start (OS guide 3.5, p.18: OSEnableCodeExecOnMEM2Lo8MB / Lo16MB, and only those); 0 leaves
 // IBAT4 invalid. WL_ERR_RANGE past 16 MB, WL_ERR_ARG when the plan has no MEM2 block that long.
 WlResult wl_bat_plan_mem2_code(WlBatPlan *plan, uint32_t code_end);
+// Or anywhere in MEM2, and nowhere past it: IBAT4 as DBAT4. For a program whose code lies further in than the SDK's 16 MB
+// (a PS2 title's translated code).
+void wl_bat_plan_mem2_code_anywhere(WlBatPlan *plan);
 // Whether the BATs found (as read back: d[n], i[n] = DBATn, IBATn) are the ones the plan may
 // replace: the cached views at 0x80000000 and 0x90000000 (any length) or nothing in BATs 0, 2
 // and 4, so a start-up other than libogc's (or a second call) is never overwritten blind. `why`
