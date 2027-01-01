@@ -895,6 +895,35 @@ void decode(int unit, std::uint32_t cmd) {
     }
 }
 
+// A write cycle without data (CL 0) whose mask leaves one field of one of its quadwords to be written: which, and from what.
+struct Fill {
+    std::uint32_t mask = 0, cycle = 0;  // what the rest was worked out for (a cycle of 0 is none of these)
+    bool one = false, from_row = false;
+    std::uint32_t length = 0, place = 0, field = 0;
+    bool of(const Unit &u) {
+        if (mask != u.mask || cycle != (u.cycle & 0xFFFFu)) work_out(u);
+        return one && u.mode == 0;
+    }
+    void work_out(const Unit &u) {
+        mask = u.mask;
+        cycle = u.cycle & 0xFFFFu;
+        length = cycle >> 8;
+        one = false;
+        if (!length || (cycle & 0xFFu)) return;
+        std::uint32_t written = 0;
+        for (std::uint32_t k = 0; k < length; ++k)
+            for (std::uint32_t j = 0; j < 4; ++j) {
+                const std::uint32_t m = (mask >> ((std::min(k, 3u) * 4 + j) * 2)) & 3u;
+                if (m == 3u) continue;
+                ++written;
+                from_row = m != 2u;  // (0, the data's place: a write without data takes the ROW register)
+                place = k;
+                field = j;
+            }
+        one = written == 1;
+    }
+};
+
 std::uint32_t g_hook_command = 0;
 Hook g_hook = nullptr;
 
@@ -911,6 +940,8 @@ std::size_t run(int unit, const std::uint32_t *words, std::size_t count, std::ui
     // (a frame that is not drawn, unpack(): the same for every command of the run)
     const bool undrawn = unit == 1 && !keep_unpacks() && frame_not_drawn();
     std::size_t pos = 0;
+    static Fill fills[2];  // (the vector thread has its own)
+    Fill &fill = fills[vu_thread ? 1 : 0];
     // PS2_VIF_LEAN (the Wii): no history of the last commands and no count of each kind (what the notes of a stall and
     // PS2_VIF_STATS print): they are a dozen instructions for every one of a frame's 26,000 commands.
 #if defined(PS2_VIF_LEAN)
@@ -1056,6 +1087,32 @@ std::size_t run(int unit, const std::uint32_t *words, std::size_t count, std::ui
                 pos = start + need;
                 continue;
             }
+        }
+        if ((cmd & 0xF0000000u) == 0x70000000u && (u.cycle & 0xFFu) == 0u && fill.of(u) && !unpack_stats()) {
+            // Masked UNPACKs of a cycle that takes no data and writes one field (Tekken 5 sets the last word of a model's vertices
+            // so: four thousand commands a frame, one after the other, of a vertex or two each): all that follow each other.
+            if (unit == 1 && u.vu_pending) flush_vu(1);
+            const bool dry = c.dry || (unit == 1 && undrawn);
+            std::uint8_t *const field = vu_data(unit) + fill.field * 4u;
+            const std::uint32_t wrap = vu_qwords(unit) - 1, value = fill.from_row ? u.row[fill.field] : u.col[std::min(fill.place, 3u)];
+            const std::uint32_t tops = unit == 1 ? u.tops : 0u, wl = fill.length;
+            for (;;) {
+                PS2_VIF_NOTE(cmd, 0, base + pos);
+                PS2_VIF_COUNT((cmd >> 24) & 0x7Fu);
+                if (!dry) {
+                    const std::uint32_t num = (((cmd >> 16) - 1u) & 0xFFu) + 1u;  // (0: 256)
+                    std::uint32_t q = (cmd & 0x3FFu) + ((cmd >> 15) & 1u ? tops : 0u) + fill.place;
+                    for (std::uint32_t n = fill.place; n < num; n += wl, q += wl) vu_st32(field + (q & wrap) * 16u, value);
+                }
+                ++pos;
+                if (pos >= count) break;
+                const std::uint32_t next = le(words[pos]);
+                if ((next & 0xF0000000u) != 0x70000000u) break;
+                cmd = next;
+            }
+            u.code = cmd;
+            u.num = 0;
+            continue;
         }
         if ((cmd & 0xE0000000u) == 0x60000000u) {
             // any other UNPACK (masked, or of a cycle that fills)

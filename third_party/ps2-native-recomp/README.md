@@ -17,7 +17,8 @@ upstream ancestor, `9523732`. It brings:
 - loads and stores in place in the translated code (`unit_memory.hpp`), registers and
   cycles kept in locals (`eerecomp --held-units`), entry tables of a bit an instruction;
 - scalar and paired single forms of the vector operations for processors without a
-  vector unit (`vu.hpp`), and VU programs in the host's floats (`vurecomp --fast`);
+  vector unit (`vu.hpp`), and VU programs in the host's floats (`vurecomp --fast`),
+  whose vector registers are read only once one is needed;
 - functions of a game replaced by host code (`ee_native.hpp`, `eerecomp --natives`);
 - display lists read where the DMA tags point (`dmac.hpp`, `vif.hpp`), interfaces for a
   GS backend that transforms and lights vertices itself (`gs/gpu/gpu.hpp`).

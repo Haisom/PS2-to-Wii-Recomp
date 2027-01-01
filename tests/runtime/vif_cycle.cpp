@@ -121,6 +121,31 @@ void run(int unit) {
         check(quad_word(unit, 1, 0) == 1 && quad_word(unit, 0x5B, 0) == 1 && quad_word(unit, 0xB5, 0) == 1 && quad_word(unit, 0xB5 + 4, 0) == (wl == 5 ? 4u : 1u), msg, unit);
     }
 
+    // The same with a mask that leaves one field: the last word of every fifth quadword, from the ROW register or COL, and nothing else;
+    // several behind each other, one of 256, one that goes over the memory's end, one of them behind TOPS; then another mask.
+    for (bool from_row : {true, false}) {
+        ps2::vif::reset();
+        clear_vu(unit);
+        const std::uint32_t quads = unit ? 1024u : 256u, value = from_row ? 14u : 21u;
+        std::vector<std::uint32_t> w = {0x30000000u, 11, 12, 13, 14, kStcol, 21, 22, 23, 24, 0x03000000u | 40u, 0x02000000u | 40u, kStcycl | 0x0500u,
+                                        kStmask, from_row ? 0xFFFFFF7Fu : 0xFFFFFFBFu};
+        std::vector<std::uint8_t> want(quads, 0);
+        for (const auto &[at, num] : {std::pair{3u, 1u}, {9u, 6u}, {quads - 2, 12u}, {20u, 11u}, {100u, 0u}}) {
+            const bool tops = at == 20u && unit == 1;
+            w.push_back(0x70000000u | num << 16 | (tops ? 0x8000u : 0u) | at);
+            for (std::uint32_t n = 0; n < (num ? num : 256u); n += 5) want[(at + (tops ? 40u : 0u) + n) % quads] = 1;
+        }
+        w.insert(w.end(), {kStmask, 0xFFFFDFFFu, 0x70060000u | 30u, kMark | 0x66});  // (field 2 of the second quadword, ROW)
+        feed(unit, w);
+        bool right = true;
+        for (std::uint32_t q = 0; q < quads; ++q) {
+            const std::uint32_t third = quad_word(unit, q, 2), last = quad_word(unit, q, 3);
+            right = right && quad_word(unit, q, 0) == 0 && quad_word(unit, q, 1) == 0 && third == (q == 31 ? 13u : 0u) && last == (want[q] ? value : 0u);
+        }
+        check(right, from_row ? "fills of one field from ROW: that field of the right quadwords" : "fills of one field from COL: that field of the right quadwords", unit);
+        check(ps2::vif::read(unit, 0x30) == 0x66, "fills of one field: the commands behind them ran", unit);
+    }
+
     // What must not change: a filling write (CL 1, WL 4) takes one quadword per cycle, a skipping write (CL 4, WL 2) takes one quadword per output
     // and leaves the other quadwords of each CL untouched.
     in_step(unit, "filling write CL 1 WL 4, NUM 8 takes 2 quadwords", 0x0401, true, 8, 2);

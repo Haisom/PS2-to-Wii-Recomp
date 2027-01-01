@@ -17,6 +17,7 @@
 #include <format>
 #include <map>
 #include <optional>
+#include <regex>
 #include <set>
 
 namespace ps2::vurecomp {
@@ -634,9 +635,87 @@ struct Generator {
         }
     }
 
+    // A game's larger programs call each other, and one is entered again where a call comes back to: what runs then may be a few
+    // integer instructions up to the next call, for which all of its vector registers used to be read and written back (Tekken 5's
+    // kernel: 132 numbers, three thousand times a second). So where no vector register is needed from the entry to some way out,
+    // those instructions are written once more (`light`, labels S_), in front, with the integer registers alone. Where one
+    // needs more, the code goes on in the whole program (`full`), which reads the rest first.
+    std::set<std::uint32_t> light;
+    std::string light_label(std::uint32_t pc) const { return std::format("S_{:04X}", pc); }
+
+    unsigned written_by(std::uint32_t pc) const { return immediate(pc) ? 0u : vi_written_reg(lo(pc), hi(pc)); }
+
+    void light_start(const std::map<std::uint32_t, std::string> &lines) {
+        static const std::regex vector("\\b(f\\d+[xyzw]|a[xyzw]|q|qp|p|I|clip\\d*|m\\d+|k\\d+|n\\d+[xyzw])\\b");
+        bool leaves = false;
+        std::vector<std::uint32_t> work{entry};
+        while (!work.empty()) {
+            const std::uint32_t pc = work.back();
+            work.pop_back();
+            if (!in.count(pc)) {
+                leaves = true;
+                continue;
+            }
+            if (light.count(pc) || std::regex_search(lines.at(pc), vector)) continue;
+            light.insert(pc);
+            if (after_e.count(pc)) {
+                leaves = true;
+                continue;
+            }
+            const std::uint32_t before = (pc - 8u) & kMask;
+            bool goes_on = true;
+            if (branch_at(before)) {
+                const std::uint32_t w = lo(before);
+                if (is_jump_register(w)) {
+                    leaves = true;
+                    for (std::uint32_t point : return_points)
+                        if (in.count(point)) work.push_back(point);
+                } else {
+                    work.push_back(branch_target(w, before, kMask));
+                }
+                goes_on = !is_jump_register(w) && !is_unconditional(w);
+            }
+            if (goes_on) work.push_back((pc + 8u) & kMask);
+        }
+        if (!leaves || !light.count(entry)) light.clear();
+    }
+
+    // An instruction's line, and what follows it: in the whole program, or (`first`) in the light start.
+    std::string instruction(std::uint32_t pc, const std::string &line, bool first, std::set<std::uint32_t> &gone_to) {
+        const auto to = [&](std::uint32_t target) {
+            if (!first) return std::format("goto {};", label(target));
+            if (light.count(target)) return std::format("goto {};", light_label(target));
+            gone_to.insert(target);
+            return std::format("{{ full_at = {}u; goto full; }}", target);
+        };
+        const char *const jump = first ? "light_jump" : "leave_jump";
+        std::string body = std::format("{}: {}\n", first ? light_label(pc) : label(pc), line);
+        // what the instruction before this one asked for, now that this one (its delay slot) has run
+        if (after_e.count(pc)) body += std::format("    if (ending) goto {};\n", first ? "light_end" : "leave_end");
+        const std::uint32_t before_pc = (pc - 8u) & kMask, next = (pc + 8u) & kMask;
+        if (branch_at(before_pc)) {
+            const std::uint32_t w = lo(before_pc);
+            if (is_jump_register(w)) {
+                body += unit == 1 ? std::format("    if (tj) {{ tj = false; switch ((jpc - sh) & {}u) {{", kMask) : std::string("    if (tj) { tj = false; switch (jpc) {");
+                for (std::uint32_t point : return_points)
+                    if (in.count(point)) body += std::format(" case {}u: {}", point, to(point));
+                body += std::format(" default: goto {}; }} }}\n", jump);
+            } else {
+                const std::uint32_t target = branch_target(w, before_pc, kMask);
+                if (in.count(target)) body += std::format("    if (t{:04X}) {{ t{:04X} = false; {} }}\n", before_pc, before_pc, to(target));
+                else body += std::format("    if (t{:04X}) {{ jpc = {}; goto {}; }}\n", before_pc, addr(target), jump);
+            }
+        }
+        // the code goes on elsewhere (after an unconditional jump's delay slot nothing falls through: unreachable then)
+        if (!in.count(next)) body += std::format("    jpc = {}; goto {};\n", addr(next), jump);
+        else if (first) body += std::format("    {}\n", to(next));
+        return body;
+    }
+
     std::string run(const std::string &name) {
         if (!analyse()) return "";
         std::string body;
+        std::map<std::uint32_t, std::string> lines;
         std::vector<std::string> branch_flags;
         for (int pass = 0; pass < 2; ++pass) {
         // (the first pass only finds the lanes that are stored without their kind being known: `tracked`)
@@ -672,39 +751,56 @@ struct Generator {
             else if (!taken.empty()) line += std::format("t{:04X} = {}; ", pc, taken);
             if (!taken.empty() && taken != "jr") branch_flags.push_back(std::format("t{:04X}", pc));
             line += "}";
-            body += std::format("{}: {}\n", label(pc), line);
-            // what the instruction before this one asked for, now that this one (its delay slot) has run
-            if (after_e.count(pc)) body += "    if (ending) goto leave_end;\n";
-            const std::uint32_t before_pc = (pc - 8u) & kMask;
-            if (branch_at(before_pc)) {
-                const std::uint32_t w = lo(before_pc);
-                if (is_jump_register(w)) {
-                    body += unit == 1 ? std::format("    if (tj) {{ tj = false; switch ((jpc - sh) & {}u) {{", kMask) : std::string("    if (tj) { tj = false; switch (jpc) {");
-                    for (std::uint32_t point : return_points)
-                        if (in.count(point)) body += std::format(" case {}u: goto {};", point, label(point));
-                    body += " default: goto leave_jump; } }\n";
-                } else {
-                    const std::uint32_t target = branch_target(w, before_pc, kMask);
-                    if (in.count(target)) body += std::format("    if (t{:04X}) {{ t{:04X} = false; goto {}; }}\n", before_pc, before_pc, label(target));
-                    else body += std::format("    if (t{:04X}) {{ jpc = {}; goto leave_jump; }}\n", before_pc, addr(target));
-                }
-            }
-            // the code goes on elsewhere (after an unconditional jump's delay slot nothing falls through: unreachable then)
-            if (!in.count((pc + 8u) & kMask)) body += std::format("    jpc = {}; goto leave_jump;\n", addr((pc + 8u) & kMask));
+            lines[pc] = line;
         }
         }
-        std::string text = std::format("void {}(Vu0Regs &r, std::uint8_t *mem) {{\n    enter{}(r);\n", name, unit);
+        light_start(lines);
+        std::string front;
+        std::set<std::uint32_t> gone_to;  // the instructions the light start hands over at
+        if (!light.empty()) {
+            for (std::uint32_t pc : light) front += instruction(pc, lines[pc], true, gone_to);
+        }
+        for (std::uint32_t pc : pcs) body += instruction(pc, lines[pc], false, gone_to);
+        std::string text = std::format("void {}(Vu0Regs &r, std::uint8_t *mem) {{\n", name);
+        if (light.empty()) text += std::format("    enter{}(r);\n", unit);
         if (unit == 1) text += std::format("    const std::uint32_t sh = (vu::entry() - {}u) & {}u;\n    (void)sh;\n", entry & kMask, kMask);
+        // (the light start's own integer registers; the others are read with the rest)
+        std::set<unsigned> vi_light, vi_light_written;
+        for (std::uint32_t pc : light) {
+            static const std::regex integer("\\bi(\\d+)\\b");
+            for (std::sregex_iterator it(lines[pc].begin(), lines[pc].end(), integer), end; it != end; ++it) vi_light.insert(static_cast<unsigned>(std::stoul((*it)[1].str())));
+            if (const unsigned reg = written_by(pc)) vi_light_written.insert(reg);
+        }
+        std::set<unsigned> kept;
+        for (const auto &[pc, reg] : hazard_save) kept.insert(reg);
+        std::string flags;
+        for (const std::string &flag : branch_flags) flags += std::format("    bool {} = false;\n", flag);
+        flags += "    bool tj = false, ending = false;\n    std::uint32_t jpc = 0, tpc = 0;\n    (void)tj; (void)ending; (void)jpc; (void)tpc; (void)mem;\n";
+        const auto integers = [&](const std::set<unsigned> &which) {
+            std::string s;
+            for (unsigned reg : which) s += std::format("    r.vi[{0}] = static_cast<std::uint16_t>(i{0});\n", reg);
+            return s;
+        };
+        if (!light.empty()) {
+            for (unsigned reg : vi_used) text += vi_light.count(reg) ? std::format("    std::uint32_t i{0} = r.vi[{0}];\n", reg) : std::format("    std::uint32_t i{};\n", reg);
+            for (unsigned reg : kept) text += std::format("    std::uint32_t h{0} = r.vi[{0}];\n", reg);
+            text += flags + "    std::uint32_t full_at = 0;\n" + std::format("    goto {};\n", light_label(entry)) + front;
+            text += "light_end:\n" + integers(vi_light_written) + "    r.tpc = tpc;\n    return;\n";
+            text += "light_jump:\n" + integers(vi_light_written) + std::format("    ps2::vu::interpret({}, jpc);\n    return;\n", unit);
+            text += std::format("full: {{\n    enter{}(r);\n", unit);
+            for (unsigned reg : vi_used)
+                if (!vi_light.count(reg)) text += std::format("    i{0} = r.vi[{0}];\n", reg);
+        }
         for (unsigned reg : vf_used)
             text += std::format("    Real f{0}x = in{1}(r, {0}, 0), f{0}y = in{1}(r, {0}, 1), f{0}z = in{1}(r, {0}, 2), f{0}w = in{1}(r, {0}, 3);\n", reg, unit);
         if (acc_used) text += std::format("    Real ax = in{0}(r, 32, 0), ay = in{0}(r, 32, 1), az = in{0}(r, 32, 2), aw = in{0}(r, 32, 3);\n", unit);
         if (q_used) text += "    Real q = from_bits(r.q), qp = q;\n";
         if (p_used) text += "    Real p = from_bits(r.p);\n";
         if (i_used) text += "    Real I = from_bits(r.i);\n";
-        for (unsigned reg : vi_used) text += std::format("    std::uint32_t i{0} = r.vi[{0}];\n", reg);
-        std::set<unsigned> kept;
-        for (const auto &[pc, reg] : hazard_save) kept.insert(reg);
-        for (unsigned reg : kept) text += std::format("    std::uint32_t h{0} = i{0};\n", reg);
+        if (light.empty()) {
+            for (unsigned reg : vi_used) text += std::format("    std::uint32_t i{0} = r.vi[{0}];\n", reg);
+            for (unsigned reg : kept) text += std::format("    std::uint32_t h{0} = i{0};\n", reg);
+        }
         if (clip_used) {
             text += "    std::uint32_t clip = r.clip;\n";
             for (unsigned k = 1; k <= clip_history; ++k) text += std::format("    std::uint32_t clip{} = clip;\n", k);
@@ -716,9 +812,13 @@ struct Generator {
                 if (tracked[reg] & int_lanes[reg] & (8u >> lane)) text += std::format("    std::uint32_t n{}{} = 0;\n", reg, kLane[lane]);
         }
         for (const auto &[variable, bits] : mac_bits) text += std::format("    std::uint32_t m{} = r.mac;\n", variable);
-        for (const std::string &flag : branch_flags) text += std::format("    bool {} = false;\n", flag);
-        text += "    bool tj = false, ending = false;\n    std::uint32_t jpc = 0, tpc = 0;\n    (void)tj; (void)ending; (void)jpc; (void)tpc; (void)mem;\n";
-        text += std::format("    goto {};\n", label(entry));
+        if (light.empty()) {
+            text += flags + std::format("    goto {};\n", label(entry));
+        } else {
+            text += "    switch (full_at) {";
+            for (std::uint32_t point : gone_to) text += std::format(" case {}u: goto {};", point, label(point));
+            text += " default: break; }\n";
+        }
         text += body;
         std::string save;
         for (unsigned reg : vf_written)
@@ -727,10 +827,11 @@ struct Generator {
         if (q_used) save += "    r.q = to_bits(q);\n";
         if (p_used) save += "    r.p = to_bits(p);\n";
         if (i_used) save += "    r.i = to_bits(I);\n";
-        for (unsigned reg : vi_written) save += std::format("    r.vi[{0}] = static_cast<std::uint16_t>(i{0});\n", reg);
+        save += integers(vi_written);
         if (clip_used) save += "    r.clip = clip;\n";
         text += "    goto leave_end;\nleave_end:\n" + save + "    r.tpc = tpc;\n    return;\n";
-        text += "leave_jump:\n" + save + std::format("    ps2::vu::interpret({}, jpc);\n    return;\n}}\n\n", unit);
+        text += "leave_jump:\n" + save + std::format("    ps2::vu::interpret({}, jpc);\n    return;\n", unit);
+        text += light.empty() ? "}\n\n" : "}\n}\n\n";
         return text;
     }
 };

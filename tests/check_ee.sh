@@ -64,6 +64,18 @@ python3 wii/tools/mkiso.py "$scratch/strip.iso" "$scratch/strip.elf" >/dev/null
 python3 wii/tools/explore.py "$scratch/strip.elf" --disc "$scratch/strip.iso" --work "$scratch/strip" --frames 61 \
     --eerecomp "$scratch/eerecomp" --vurecomp "$scratch/vurecomp" | tee "$scratch/strip.log"
 grep -q '^strips for GX: 1 vector programs leave their vertices to it, 1 bend vertices in paired singles, 1 do not fit; the run is the same' "$scratch/strip.log"
+# The program that only calls the others starts without its vector registers (recomp/vufast_gen.cpp, light_start), and all of them
+# together do what the interpreter does (its exact sums round a few pixels' edges differently).
+grep -q '^full: {' "$scratch"/strip/generated/vu1_*.cpp
+for how in PS2_VU_CHECK_NOTHING PS2_VU_INTERPRET; do
+    mkdir -p "$scratch/strip-$how/frames"
+    env "$how=1" PS2_NO_VU_STRIPS=1 PS2_GS=soft PS2_DUMP="$scratch/strip-$how/ram.bin" "$scratch/strip/build/ps2check" --disc "$scratch/strip.iso" --frames 61 \
+        --frame-every 30 --frames-dir "$scratch/strip-$how/frames" >>"$log" 2>&1
+done
+cmp "$scratch"/strip-*/ram.bin
+PYTHONPATH=wii/tools python3 -c 'import sys, explore
+from pathlib import Path
+assert explore.far_apart(*map(Path, sys.argv[1:])) < 0.01' "$scratch"/strip-*
 mkdir "$scratch/run-gx"
 PS2_GS=gpu PS2_ONE_THREAD=1 "$scratch/host/ps2check" --disc "$scratch/machine.iso" --frames 30 --frames-dir "$scratch/run-gx" --frame-every 10 >>"$log" 2>&1
 python3 tests/ee/check_machine.py "$scratch/run-host" "$scratch/run-ppc-be" "$scratch/run-gx"
