@@ -78,7 +78,7 @@ def translate(a, work, log):
 
 
 def build(a, work, log):
-    folder = work / 'build'
+    folder = a.build.resolve() if a.build else work / 'build'
     call(['cmake', '-S', ROOT / 'wii', '-B', folder, '-G', 'Ninja', f'-DPS2_GENERATED={work / "generated"}', *a.cmake], log)
     call(['cmake', '--build', folder, '--target', 'ps2check', *(['-j', a.jobs] if a.jobs else [])], log)
     return folder / 'ps2check'
@@ -91,7 +91,7 @@ def run(a, work, runner):
         old.unlink(missing_ok=True)
     env = dict(os.environ, PS2_DUMP=str(dump), PS2_VU_RECORD=str(work / 'vu1'), PS2_VU0_RECORD=str(work / 'vu0'))
     with open(log, 'w') as out:
-        code = subprocess.run([str(runner), '--disc', str(a.disc), '--frames', str(a.frames), '--misses', str(misses), *a.more], env=env,
+        code = subprocess.run([*a.emulator.split(), str(runner), '--disc', str(a.disc), '--frames', str(a.frames), '--misses', str(misses), *a.more], env=env,
                               stdout=out, stderr=subprocess.STDOUT).returncode
     captured = 0
     if dump.exists():
@@ -126,6 +126,8 @@ def main():
     ap.add_argument('--pnach', type=Path, action='append', default=[], help='a PCSX2 patch file')
     ap.add_argument('--pnach-section', action='append', default=[], help='one of its sections, by name')
     ap.add_argument('--cmake', action='append', default=[], help='one more option for the build, such as --cmake=-DPS2_FAST_FP=OFF')
+    ap.add_argument('--build', type=Path, help='the folder to build in (<work>/build): one for several programs in turn compiles the runtime once')
+    ap.add_argument('--emulator', default='', help='what runs ps2check, for a build for another machine (qemu-ppc)')
     ap.add_argument('--jobs', type=int)
     a = ap.parse_args(argv)
     a.more, a.toggles = more, []

@@ -148,6 +148,8 @@ it outside Git.
 |---|---|
 | `explore.py` | translates a game in rounds: runs it, and what was missing goes into the next translation |
 | `pnach.py` | fetches, lists and applies PCSX2 patch files (`explore.py --pnach` uses it) |
+| `play.py` | plays a game in `ps2check` in short stretches of scripted buttons, with pictures and a save state after each |
+| `autotests.py` | runs the public ps2autotests and compares what they print with what a real PS2 printed |
 | `windows.py` | keeps the code a game unpacks while it runs, from a memory dump (`explore.py` uses it) |
 | `disc.py`, `mkiso.py` | turn a CD dumped as BIN and CUE into an ISO, list and extract its files; make a small test disc |
 | `wii_package.py` | makes the Homebrew Channel app of a title in a zip (the target `ps2wii_app`): your own build, not to be passed on |
@@ -171,3 +173,7 @@ it outside Git.
 
 `tests/check_wii_port.sh` boots the synthetic disc in `ps2check` on this machine and on big-endian PowerPC, and links the Wii
 programs. It draws nothing and proves nothing about a game or a Wii.
+
+`wii/tools/autotests.py --work <folder>` runs the 55 programs of the public [ps2autotests](https://github.com/unknownbrackets/ps2autotests)
+and compares what they print with what a real PS2 printed. 54 print the same, on a PC and on big-endian PowerPC; `vu-lower-efu`
+differs in the last bit of some results. It fetches them from GitHub, so it is not one of the container's checks.
