@@ -27,7 +27,7 @@ constexpr std::uint32_t kIopPacket = 0x18000, kStack = 0x18200;                 
 // The same module as tests/sif_cmd_intr.cpp: it imports four sifcmd functions (indexes 12, 13, 28, 29), nothing else.
 std::vector<std::uint8_t> module() {
     std::vector<std::uint8_t> elf(0x180);
-    const auto put = [&](std::size_t at, auto value) { std::memcpy(elf.data() + at, &value, sizeof value); };
+    const auto put = [&](std::size_t at, auto value) { ps2::store(elf.data() + at, value); };
     std::memcpy(elf.data(), "\177ELF\1\1\1", 7);
     put(16, std::uint16_t{0xFF80}); put(18, std::uint16_t{8}); put(20, 1u);
     put(28, 52u); put(40, std::uint16_t{52}); put(42, std::uint16_t{32}); put(44, std::uint16_t{2});

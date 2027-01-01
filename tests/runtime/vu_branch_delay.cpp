@@ -1,6 +1,7 @@
 // Four short vector unit programs whose branches read an integer register the instructions before them wrote (the delay a
 // real unit has, and its exemptions): each is a loop that once ran too often, too seldom or not at all. Run by the exact VU0
 // and the decoding VU1 interpreter.
+#include "ps2/memory.hpp"
 #include "ps2/vu_ops.hpp"
 #include "vu_micro.hpp"
 #include "gs/gif.hpp"
@@ -42,8 +43,8 @@ int main() {
 
         std::memset(code, 0, unit ? 16384 : 4096);
         for (std::size_t i = 0; i < loop_pairs.size(); ++i) {
-            std::memcpy(code + i * 8, &loop_pairs[i][0], 4);
-            std::memcpy(code + i * 8 + 4, &loop_pairs[i][1], 4);
+            store<std::uint32_t>(code + i * 8, loop_pairs[i][0]);
+            store<std::uint32_t>(code + i * 8 + 4, loop_pairs[i][1]);
         }
         vu::code_changed(unit);
 
@@ -95,8 +96,8 @@ int main() {
         std::uint8_t *data = unit ? g_vu1_mem : g_vu0_mem;
         std::memset(code, 0, unit ? 16384 : 4096);
         for (std::size_t i = 0; i < sub_pairs.size(); ++i) {
-            std::memcpy(code + i * 8, &sub_pairs[i][0], 4);
-            std::memcpy(code + i * 8 + 4, &sub_pairs[i][1], 4);
+            store<std::uint32_t>(code + i * 8, sub_pairs[i][0]);
+            store<std::uint32_t>(code + i * 8 + 4, sub_pairs[i][1]);
         }
         vu::code_changed(unit);
         std::memset(data, 0, unit ? 16384 : 4096);
@@ -146,8 +147,8 @@ int main() {
         std::uint8_t *data = unit ? g_vu1_mem : g_vu0_mem;
         std::memset(code, 0, unit ? 16384 : 4096);
         for (std::size_t i = 0; i < ilw_pairs.size(); ++i) {
-            std::memcpy(code + i * 8, &ilw_pairs[i][0], 4);
-            std::memcpy(code + i * 8 + 4, &ilw_pairs[i][1], 4);
+            store<std::uint32_t>(code + i * 8, ilw_pairs[i][0]);
+            store<std::uint32_t>(code + i * 8 + 4, ilw_pairs[i][1]);
         }
         vu::code_changed(unit);
 
@@ -206,8 +207,8 @@ int main() {
         std::uint8_t *data = unit ? g_vu1_mem : g_vu0_mem;
         std::memset(code, 0, unit ? 16384 : 4096);
         for (std::size_t i = 0; i < sqi_pairs.size(); ++i) {
-            std::memcpy(code + i * 8, &sqi_pairs[i][0], 4);
-            std::memcpy(code + i * 8 + 4, &sqi_pairs[i][1], 4);
+            store<std::uint32_t>(code + i * 8, sqi_pairs[i][0]);
+            store<std::uint32_t>(code + i * 8 + 4, sqi_pairs[i][1]);
         }
         vu::code_changed(unit);
         std::memset(data, 0, unit ? 16384 : 4096);

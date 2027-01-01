@@ -27,11 +27,12 @@ using namespace ps2::vuops;
 
 namespace {
 
-v4u load4(const std::uint32_t *p) {
-    v4u v;
-    std::memcpy(&v, p, 16);
-    return v;
+Reg128 reg4(const std::uint32_t *p) {
+    Reg128 r;
+    for (int i = 0; i < 4; ++i) r.w[i] = p[i];
+    return r;
 }
+v4u load4(const std::uint32_t *p) { return vload(reg4(p)); }
 
 bool same(v4u a, v4u b) { return std::memcmp(&a, &b, 16) == 0; }
 
@@ -75,13 +76,9 @@ __attribute__((noinline)) void eager(const std::uint32_t *a, const std::uint32_t
 
 // The late way, as the generated code does it. The caller has set "denormals are zero".
 __attribute__((noinline)) void late(const std::uint32_t *a, const std::uint32_t *b, const std::uint32_t *c, Out *out, std::size_t quads) {
-    Reg128 ra, rb, rc;
     const v4u all = vsplat(0xFFFFFFFFu);
     for (std::size_t i = 0; i < quads; ++i) {
-        std::memcpy(&ra, a + i * 4, 16);
-        std::memcpy(&rb, b + i * 4, 16);
-        std::memcpy(&rc, c + i * 4, 16);
-        const v4u A = vshadow(ra), B = vshadow(rb), C = vshadow(rc);
+        const v4u A = vshadow(reg4(a + i * 4)), B = vshadow(reg4(b + i * 4)), C = vshadow(reg4(c + i * 4));
         v4u v[kResults];
         v[0] = vaddd(A, B);
         v[1] = vsubd(A, B);
