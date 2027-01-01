@@ -2449,6 +2449,15 @@ void draw(const State &s, const Vertex *v, int count) {
 // (640 KB each: a fight frame of Tekken 5 fills 466 KB at most, its story stage's 552, PS2_GX_STATS's "of the lists'
 // room used at most"; with 512 its fighters' parts went the game's way once the room was full)
 constexpr std::uint32_t kListRoom = 640u * 1024u;
+// PS2_GX_NORMALS_APART=1: a lit strip's normals, which a title hands over in one row with their places, copied into an array
+// of their own, 12 bytes each from a line's start. xi-on-anything saw GX light such rows in wrong colours on a console,
+// for a reason not known, and arrays of normals alone right; Tekken 5's fight was seen right on one with the rows. So this is
+// off, for a title whose lit models look wrong on a console and right in Dolphin. It costs the copy, and 320 KB more room.
+bool normals_apart() {
+    static const bool on = std::getenv("PS2_GX_NORMALS_APART") && std::getenv("PS2_GX_NORMALS_APART")[0] == '1';
+    return on;
+}
+std::uint32_t list_room_bytes() { return normals_apart() ? kListRoom + 320u * 1024u : kListRoom; }
 struct ListRoom {
     std::uint8_t *room[2] = {nullptr, nullptr};
     std::uint32_t used = 0;
@@ -2465,8 +2474,8 @@ void rooms_take() {
     // (two rooms taken in turns: GX may still be reading the last frame's lists. PS2_GX_NO_OVERLAP=1: one room,
     // and every frame's end waits for GX, as before; to compare)
     g_overlap = std::getenv("PS2_GX_NO_OVERLAP") == nullptr;
-    l.room[0] = static_cast<std::uint8_t *>(std::aligned_alloc(32, kListRoom));
-    if (g_overlap) l.room[1] = static_cast<std::uint8_t *>(std::aligned_alloc(32, kListRoom));
+    l.room[0] = static_cast<std::uint8_t *>(std::aligned_alloc(32, list_room_bytes()));
+    if (g_overlap) l.room[1] = static_cast<std::uint8_t *>(std::aligned_alloc(32, list_room_bytes()));
     if (!l.room[0] || (g_overlap && !l.room[1])) {
         std::fprintf(stderr, "[gx] no memory for display lists: vertices go through the FIFO\n");
         std::free(l.room[0]);
@@ -2497,7 +2506,7 @@ std::uint8_t *list_room(std::uint32_t bytes) {
             if (g_overlap) l.now ^= 1;
         }
     }
-    if (!l.room[0] || l.used + bytes > kListRoom) return nullptr;
+    if (!l.room[0] || l.used + bytes > list_room_bytes()) return nullptr;
     return l.room[l.now] + l.used;
 }
 // (a frame was handed to GX: its lists stay where they are while the next frame's go into the other room)
@@ -3090,6 +3099,17 @@ void strip_arrays(const void *places, std::uint32_t stride, const void *colours,
     }
     // (places and normals, a lit strip's: the two arrays and the cache in one call)
     wl_gpu_buffer_commit_nosync(const_cast<void *>(places), (count * stride + 31u) & ~31u);
+    if (normals_apart()) {
+        if (std::uint8_t *const apart = static_cast<std::uint8_t *>(strip_room(count * 12u))) {
+            const std::uint8_t *from = static_cast<const std::uint8_t *>(places) + 12;
+            for (std::uint32_t v = 0; v < count; ++v, from += stride) std::memcpy(apart + v * 12u, from, 12);
+            wl_gpu_buffer_commit_nosync(apart, (count * 12u + 31u) & ~31u);
+            wl_gx_direct_array_words(WL_GX_DIRECT_ARRAY_POSITION, places, stride);
+            wl_gx_direct_array_words(WL_GX_DIRECT_ARRAY_NORMAL, apart, 12);
+            wl_gx_direct_arrays_changed();
+            return;
+        }
+    }
     wl_gx_direct_arrays_pair(places, WL_GX_DIRECT_ARRAY_NORMAL, static_cast<const std::uint8_t *>(places) + 12, stride);
 }
 void strip_keep(gs::StripKept &kept) { writer_end(&kept); }
@@ -3111,7 +3131,7 @@ bool strip_part_again(const void *places, std::uint32_t stride, std::uint32_t co
     if (!kept.at || !g_mode || !g_strip_transformed) return false;
     // (a model's parts come one after the other under one state: after the first, a part is its arrays' two
     // addresses and its list's call)
-    if (g_called_shape && g_called_shape == kept.shape) {
+    if (g_called_shape && g_called_shape == kept.shape && !normals_apart()) {
         const WlGxDirectList list = {kept.at, kept.bytes, 1, kept.count, kept.shape};
         if (wl_gx_direct_part_again(&list, places, WL_GX_DIRECT_ARRAY_NORMAL, static_cast<const std::uint8_t *>(places) + 12, stride, (count * stride + 31u) & ~31u)) {
             ++g_stats.strips;

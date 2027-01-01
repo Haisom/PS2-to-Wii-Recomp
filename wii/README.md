@@ -91,10 +91,13 @@ With `PS2_FAST_FP`, the default, last bits differ. Recordings and captures are t
 It stays in its file, behind a cache of 99 KB; `mcformat.py` makes a formatted one, and a missing file is an unformatted card.
 Without the option the slot is empty.
 
-Three things to try on a console, where Dolphin shows no difference: `--speculate` lets loads run ahead of a branch (3%
-off a frame in another of WiiLibs' runtimes, not measured here); `--env PS2_GX_TEV_SYNC=0` leaves out the pixel sync that
-keeps colours right on a console; `--env PS2_GX_RULES=1` checks every graphics command against the console's rules and
-writes what breaks one into the log.
+Things to try on a console, where Dolphin shows no difference:
+
+- `--speculate` lets loads run ahead of a branch: 3% off a frame in another of WiiLibs' runtimes, not measured here.
+- `--env PS2_GX_TEV_SYNC=0` leaves out the pixel sync that keeps colours right on a console.
+- `--env PS2_GX_NORMALS_APART=1` gives lit models' normals an array of their own. xi-on-anything saw wrong colours on a console
+  with normals in one row with the places, which is how Tekken 5's characters are drawn; its fights were seen right on one.
+- `--env PS2_GX_RULES=1` checks every graphics command against the console's rules and logs what breaks one.
 
 `-DPS2WII_TITLE=<title>` sets the folder's name. The launcher offers sound, frame skipping and diagnostics, and keeps
 the choices in `launcher.txt` in the title's folder (`sound`, `every_frame`, `diagnostics` as `key=0|1`). It is moved through
@@ -177,3 +180,16 @@ programs. It draws nothing and proves nothing about a game or a Wii.
 `wii/tools/autotests.py --work <folder>` runs the 55 programs of the public [ps2autotests](https://github.com/unknownbrackets/ps2autotests)
 and compares what they print with what a real PS2 printed. 54 print the same, on a PC and on big-endian PowerPC; `vu-lower-efu`
 differs in the last bit of some results. It fetches them from GitHub, so it is not one of the container's checks.
+
+## Weighed and left out
+
+Parts of xi-on-anything's graphics layer that this runtime has no use for, with why:
+
+- Side targets (a small target drawn beside the main one, so that neither is copied out): the main picture of Tekken 5's fights is
+  640 wide, all of GX's 640 columns, and its shadows' target 256 by 256. Nothing is free beside it.
+- State lists (a draw's registers read back out of the FIFO and called again): they need a caller that knows a draw will
+  come again with the same state, as a zone's records do. The GS's stream has no such name, and a PC cannot run or test them.
+- Gathered vertices (words of several arrays sent in the vertex itself): what a strip's writer does here already. For the
+  lighting they were made for, there is `PS2_GX_NORMALS_APART`.
+- A sky's own end of the depth range: the GS's depths are the game's numbers, which later draws are compared with. Moving some
+  of them would change who is in front.
