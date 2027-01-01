@@ -52,6 +52,29 @@ bool prim_before(const Strip &d, std::uint8_t *mem, Word &prim) {
     }
     return found;
 }
+// The registers the last strip's packet set, as the packet had them, and PRIM. A model's strips come one after the other with the
+// same: PRIM need not be looked for again, and while no register was written and no picture sent in between, the GS holds all of
+// it and the packet's head need not go there again (`setup`: it only writes registers that are no vertex's).
+struct Head {
+    static constexpr Word kMost = 16;
+    Word tag = kBack, prim = 0, generation = 0;
+    bool found = false, setup = false, sent = false;
+    std::uint8_t bytes[kMost * 16];
+} g_head;
+
+bool only_setup(const Strip &d, std::uint8_t *mem) {
+    // (one tag of A+D before the strip's, and no register of a vertex, a transfer, the frame or a signal)
+    const Word lo = mem_w(mem, d.out, 0), hi = mem_w(mem, d.out, 1);
+    if ((lo & 0xFFFFu) != d.tag - 1 || hi != 0x10000000u || (mem_w(mem, d.out, 2) & 15u) != 14u) return false;
+    for (Word q = 1; q < d.tag; ++q) {
+        const Word reg = mem_w(mem, d.out + q, 2) & 0xFFu;
+        // PRIM, TEX0, CLAMP, TEX1, TEX2, XYOFFSET, MIPTBP, TEXA, TEXFLUSH, SCISSOR, ALPHA, TEST, FBA
+        if (!(reg == 0x00u || (reg >= 0x06u && reg <= 0x09u) || (reg >= 0x14u && reg <= 0x19u) || (reg >= 0x34u && reg <= 0x37u) || reg == 0x3Bu || reg == 0x3Fu ||
+              (reg >= 0x40u && reg <= 0x43u) || (reg >= 0x47u && reg <= 0x48u) || (reg >= 0x4Au && reg <= 0x4Bu)))
+            return false;
+    }
+    return true;
+}
 bool lights_fit(const gs::StripTransform &t) {
     // (a model's strips have one set of lights: what was found for the last set holds)
     static float last[21];
@@ -85,7 +108,18 @@ bool fits(const Strip &d, std::uint8_t *mem, Word &prim) {
     // (PACKED, three registers a vertex: ST, RGBAQ, XYZF2; a Gouraud strip with S, T and Q)
     if (lo >> 28 != 3u || (lo >> 26 & 3u) != 0u || (regs & 0xFFFu) != 0x412u) return false;
     if (lo >> 14 & 1u) prim = lo >> 15 & 0x7FFu;
-    else if (!prim_before(d, mem, prim)) return false;
+    else {
+        const bool whole = d.tag <= Head::kMost && d.tag && d.out + d.tag <= 1024u;
+        if (!(whole && g_head.tag == d.tag && !std::memcmp(g_head.bytes, at(mem, d.out, 0), d.tag * 16u))) {
+            g_head.sent = false;
+            g_head.tag = whole ? d.tag : kBack;
+            if (whole) std::memcpy(g_head.bytes, at(mem, d.out, 0), d.tag * 16u);
+            g_head.found = prim_before(d, mem, g_head.prim);
+            g_head.setup = whole && only_setup(d, mem);
+        }
+        if (!g_head.found) return false;
+        prim = g_head.prim;
+    }
     if ((prim & 7u) != 4u || !(prim & 8u) || (prim & 0x100u)) return false;
     if (d.t.lit && !lights_fit(d.t)) return false;
     if (!depth_fits(d.t)) return false;
@@ -94,12 +128,15 @@ bool fits(const Strip &d, std::uint8_t *mem, Word &prim) {
 
 bool open(Strip &d, std::uint8_t *mem, Word prim, gs::StripSpace &space) {
     const Word q = d.out + d.tag;
-    if (d.tag) {
+    const bool own = mem_w(mem, q, 1) >> 14 & 1u;  // (PRIM is in the strip's own tag)
+    if (d.tag && !(!own && g_head.sent && g_head.generation == gs::g_setup_generation)) {
         mem_put(mem, q, 0, 0x8000u);  // (an empty tag ends the packet here: its first tags set registers)
         ps2::vu::kick(1, d.out);
     }
     mem_put(mem, q, 0, d.count | 0x8000u);
-    if (mem_w(mem, q, 1) >> 14 & 1u) gs::write(0, prim);
+    if (own) gs::write(0, prim);
+    g_head.sent = !own && g_head.setup;
+    g_head.generation = gs::g_setup_generation;
     if (!gs::strip_open(space, d.t.env != 0)) return false;
     if (!space.draw) return true;
     if (d.t.env)

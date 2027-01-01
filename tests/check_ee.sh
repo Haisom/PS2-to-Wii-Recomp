@@ -61,8 +61,9 @@ assert got[1:4] == (0x600D0001, 0x600D0002, 0x600DBEEF) and got[8] == 0 and got[
 # not fit only jumps to the program that draws.)
 python3 tests/ee/strip_program.py "$scratch/strip.elf"
 python3 wii/tools/mkiso.py "$scratch/strip.iso" "$scratch/strip.elf" >/dev/null
+${CXX_FOR_BUILD:-c++} -std=c++20 -O1 -w -I "$native/runtime/include" "$native/recomp/ioprecomp.cpp" -o "$scratch/iopblocks"
 python3 wii/tools/explore.py "$scratch/strip.elf" --disc "$scratch/strip.iso" --work "$scratch/strip" --frames 61 \
-    --eerecomp "$scratch/eerecomp" --vurecomp "$scratch/vurecomp" | tee "$scratch/strip.log"
+    --iopblocks "$scratch/iopblocks" --eerecomp "$scratch/eerecomp" --vurecomp "$scratch/vurecomp" | tee "$scratch/strip.log"
 grep -q '^1 more vector programs lie in memory' "$scratch/strip.log"
 test -s "$scratch/strip/generated/vu1_unseen_000.cpp"
 grep -q '^strips for GX: 1 vector programs leave their vertices to it, 1 bend vertices in paired singles, 1 do not fit; the run is the same' "$scratch/strip.log"

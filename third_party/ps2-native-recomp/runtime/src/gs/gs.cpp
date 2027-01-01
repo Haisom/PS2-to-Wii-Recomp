@@ -1595,7 +1595,10 @@ static void write_packed_generic(std::uint32_t reg, const Reg128 &q) {
     }
 }
 
-void write_image(const std::uint8_t *data, std::uint32_t qwords) { feed_image(data, static_cast<std::size_t>(qwords) * 16); }
+void write_image(const std::uint8_t *data, std::uint32_t qwords) {
+    ++g_setup_generation;  // (a texture's or a palette's bytes: what is drawn next may be another picture with the same registers)
+    feed_image(data, static_cast<std::size_t>(qwords) * 16);
+}
 
 std::atomic<std::uint32_t> g_downloads{0};
 

@@ -21,6 +21,7 @@ what the runner's --patches takes.
 It ends when a run needs nothing new, or after --rounds, and then tunes the translation for the Wii (--no-tune leaves it out):
 
   * The units the runs were busiest in go to generated/hot_units.txt. The Wii's build makes those for speed, the others small.
+  * The I/O processor's blocks the runs went through (iop.txt) become C++, with --iopblocks (tools/iopblocks). Others are interpreted.
   * Status flags of the vector sums are worked out only where the game's main code reads them (eerecomp --vu0-flags-readers),
     which a fast form of those sums needs. Only when no recorded VU0 program reads flags.
   * Vector programs that only move and light a strip's vertices leave that to GX (vu_strips.py), in generated/vu1_strips.cpp.
@@ -80,6 +81,17 @@ def call(command, log, **more):
         raise SystemExit(f'{tail}\nexplore.py: {Path(str(command[0])).name} failed (all of it in {log})')
 
 
+def merge_blocks(kept, more):
+    """Adds the I/O processor's blocks of a run (PS2_IOP_BLOCK_DUMP: place, size, how often entered, words) to those kept."""
+    counts = collections.Counter()
+    for path in (kept, more):
+        for line in path.read_text().splitlines() if path.exists() else []:
+            at, size, runs, *words = line.split()
+            if len(words) == int(size):  # (a run that was stopped may have left half a line)
+                counts[at, size, *words] += int(runs)
+    kept.write_text(''.join(f'{at} {size} {n} {" ".join(words)}\n' for (at, size, *words), n in sorted(counts.items())))
+
+
 def find_unseen(work, log):
     """Keeps the vector programs that lie in the memory the last run left and that no run has sent (vu_static.py). How many are new."""
     dump, found, kept = work / 'last' / 'ram.bin', work / 'found', work / 'vu1_unseen'
@@ -110,7 +122,7 @@ def patch(a, work):
     a.toggles = ['--toggles', toggles] if toggles.exists() else []
 
 
-def translate(a, work, log, hot=(), flags_by_readers=False):
+def translate(a, work, log, hot=(), flags_by_readers=False, iop=False):
     generated = work / 'generated'
     listed = generated / 'hot_units.txt'
     tuned = []
@@ -122,6 +134,12 @@ def translate(a, work, log, hot=(), flags_by_readers=False):
     call([a.eerecomp, a.program, '--entries', work / 'entries.txt', '--overlays', work / 'overlays', *a.toggles, *tuned, '--out', generated], log)
     call([a.vurecomp, work / 'vu1', generated, '--vu0-dir', work / 'vu0', '--vu1-unseen', work / 'vu1_unseen', *([] if a.exact else ['--fast'])], log)
     (generated / 'vu1_strips.cpp').unlink(missing_ok=True)  # (strips() makes it, at the end)
+    (generated / 'iop_blocks.cpp').unlink(missing_ok=True)
+    if iop and a.iopblocks and (work / 'iop.txt').exists():
+        try:
+            call([a.iopblocks, work / 'iop.txt', '--out', generated], log)
+        except SystemExit:  # (none of them could be translated)
+            (generated / 'iop_blocks.cpp').unlink(missing_ok=True)
     if hot:
         listed.write_text(''.join(u + '\n' for u in hot))
     else:
@@ -206,12 +224,13 @@ def tune(a, work, runner, log):
     (work / 'last').rename(before)
     try:
         for units, flags in ways:
-            translate(a, work, log, units, flags)
+            translate(a, work, log, units, flags, iop=True)
             ended, new, captured = run(a, work, build(a, work, log))
             shutil.rmtree(after, ignore_errors=True)
             (work / 'last').rename(after)
             if ended == 'ran to the end' and not new and not captured and same_run(before, after):
-                print(f'tuned: {len(units)} busy units, vector flags {"only where they are read" if flags else "everywhere"}'
+                blocks = (work / 'generated' / 'iop_blocks.cpp').exists()
+                print(f'tuned: {len(units)} busy units, {"the sound processor translated, " if blocks else ""}vector flags {"only where they are read" if flags else "everywhere"}'
                       + (f' ({len(readers)} VU0 programs may read them)' if readers else '') + '; the run is the same', flush=True)
                 break
             print(f'tuning taken back ({len(units)} busy units, vector flags {"only where they are read" if flags else "everywhere"}): the run differs', flush=True)
@@ -350,7 +369,10 @@ def run(a, work, runner):
     misses, dump, samples, log = work / 'misses.txt', last / 'ram.bin', work / 'samples.txt', work / 'explore.log'
     for old in (misses, samples):
         old.unlink(missing_ok=True)
-    code = 0 if play(a, work, runner, last, log, misses, PS2_PC_SAMPLES=str(samples), PS2_VU_RECORD=str(work / 'vu1'), PS2_VU0_RECORD=str(work / 'vu0')) else 1
+    code = 0 if play(a, work, runner, last, log, misses, PS2_PC_SAMPLES=str(samples), PS2_VU_RECORD=str(work / 'vu1'), PS2_VU0_RECORD=str(work / 'vu0'),
+                         **({'PS2_IOP_BLOCK_DUMP': str(last / 'iop.txt')} if a.iopblocks else {})) else 1
+    if a.iopblocks and (last / 'iop.txt').exists():
+        merge_blocks(work / 'iop.txt', last / 'iop.txt')
     captured = 0
     if dump.exists():
         r = subprocess.run([sys.executable, str(WINDOWS), 'capture', str(a.program), str(dump), str(work / 'overlays'), str(misses)],
@@ -381,6 +403,8 @@ def main():
     ap.add_argument('--frames', type=int, default=3600)
     ap.add_argument('--eerecomp', default=os.environ.get('EERECOMP') or shutil.which('eerecomp'))
     ap.add_argument('--vurecomp', default=os.environ.get('VURECOMP') or shutil.which('vurecomp'))
+    ap.add_argument('--iopblocks', default=os.environ.get('IOPBLOCKS') or shutil.which('iopblocks'),
+                    help="the translator of the I/O processor's blocks (tools/iopblocks); without it they are interpreted")
     ap.add_argument('--pnach', type=Path, action='append', default=[], help='a PCSX2 patch file')
     ap.add_argument('--pnach-section', action='append', default=[], help='one of its sections, by name')
     ap.add_argument('--cmake', action='append', default=[], help='one more option for the build, such as --cmake=-DPS2_FAST_FP=OFF')

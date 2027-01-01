@@ -75,6 +75,8 @@ pictures and memory (`--no-tune` leaves this out):
 - It samples where the runs spend their time and lists the busy units in `generated/hot_units.txt`. The Wii's build makes those
   for speed and the rest small, without being told. `--busy <percent>` sets how much of the time they cover (90). The link stops when the program is
   larger than the console's memory: list fewer then.
+- With `--iopblocks <the program tools/iopblocks builds>` the blocks the I/O processor went through (the sound driver, mostly)
+  become C++. The others are interpreted.
 - It has the vector flags worked out only where the game reads them, if no recorded VU0 program does. By default they are worked
   out after every sum, and the paired single form of the sums is not used. A program that no run sent is not looked at: play
   the scenes that matter.
@@ -147,6 +149,7 @@ What to know:
 - GX lights with normals of unit length. Where a game's skinning leaves shorter ones, at a bent joint, the shade is a little
   brighter than the console's.
 - Fog is not drawn, as on the way without this.
+- A strip whose packet sets the registers the strip before it set does not send them again, while nothing else went to the GS.
 - `PS2_NO_VU_STRIPS=1` leaves it out. `vu_strips.py <folder>/vu1 <out.cpp> --list` says of every program why it is left.
 
 GX gives a vertex one matrix and has no sum of several, which a model that bends at its joints needs. A program that bends
@@ -222,8 +225,8 @@ it outside Git.
 | `vu_static.py`, `vu_sym.py`, `vudis.py`, `vu_body.py` | find, read and hash vector programs in a disc's code |
 | `ppc_islands.py` | assembles the Wii's units with the likely side of a test falling through |
 
-`tools/iopblocks` builds the translator for the I/O processor's hot blocks: run `ps2check` with
-`PS2_IOP_BLOCK_DUMP=<file>`, then `iopblocks <file> --out <the game's generated folder>`.
+`tools/iopblocks` builds the translator for the I/O processor's hot blocks. `explore.py --iopblocks` uses it. By hand: run `ps2check`
+with `PS2_IOP_BLOCK_DUMP=<file>`, then `iopblocks <file> --out <the game's generated folder>`.
 
 ## Checks
 

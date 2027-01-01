@@ -42,6 +42,16 @@ class Explore(unittest.TestCase):
         self.assertEqual(explore.busiest(counts, 97), ["a", "b", "c"])
         self.assertEqual(explore.busiest({}, 97), [])
 
+    def test_blocks_of_several_runs(self):
+        with tempfile.TemporaryDirectory() as folder:
+            kept, more = Path(folder) / "iop.txt", Path(folder) / "more.txt"
+            more.write_text("00000100 2 5 0000000A 0000000B\n00000200 1 1 0000000C\n00000300 2 7 0000000D")  # (the last is cut off)
+            explore.merge_blocks(kept, more)
+            self.assertEqual(kept.read_text(), "00000100 2 5 0000000A 0000000B\n00000200 1 1 0000000C\n")
+            more.write_text("00000100 2 3 0000000A 0000000B\n00000100 2 1 0000000A 0000000C\n")
+            explore.merge_blocks(kept, more)
+            self.assertEqual(kept.read_text(), "00000100 2 8 0000000A 0000000B\n00000100 2 1 0000000A 0000000C\n00000200 1 1 0000000C\n")
+
     def test_what_a_check_of_strips_found(self):
         with tempfile.TemporaryDirectory() as folder:
             report = Path(folder) / "strips.txt"
