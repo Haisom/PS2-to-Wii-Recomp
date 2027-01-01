@@ -55,10 +55,32 @@ TEST boot2_names_the_program_and_the_guest_argv0(void) {
     PASS();
 }
 
+// The ways found in real or made-up discs to write the same line (ps2-native-recomp's cases).
+TEST boot2_written_oddly_names_the_same_program(void) {
+    static const char *const odd[] = {
+        "BOOT2=cdrom0:\\TEST.ELF;1\r\n", "BOOT2\t=\tcdrom0:\\TEST.ELF;1\r\nVER\t= 1.00\r\n", "boot2 = cdrom0:\\TEST.ELF;1\r\n",
+        "Boot2 = CDROM0:\\TEST.ELF;1\n", "  BOOT2 = cdrom0:\\TEST.ELF;1\r\n", "\tBOOT2 = cdrom0:\\TEST.ELF;1\n",
+        "VER = 1.00\r\nBOOT2 = cdrom0:\\TEST.ELF;1\r\n", "BOOT2 = cdrom0:\\TEST.ELF;1\rVER = 1.00\rVMODE = NTSC\r",
+        "VER = 1.00\rBOOT2 = cdrom0:\\TEST.ELF;1\r", "\xEF\xBB\xBF" "BOOT2 = cdrom0:\\TEST.ELF;1\r\n",
+        "\xEF\xBB\xBF" "boot2\t=\tcdrom0:\\TEST.ELF;1\r\n", "BOOT2 = cdrom0:\\TEST.ELF\r\n", "BOOT2 = cdrom0:\\TEST.ELF;1   \r\n",
+        "VER = 1.00\nBOOT2 = cdrom0:\\TEST.ELF;1", "BOOT2 = cdrom0:/TEST.ELF;1\r\n",
+    };
+    for (size_t i = 0; i < sizeof odd / sizeof odd[0]; i++) {
+        char program[32], boot[48];
+        ASSERT_EQ(WL_OK, wl_ps2_cnf_boot2(odd[i], strlen(odd[i]), program, sizeof program, boot, sizeof boot));
+        ASSERT_STR_EQ("TEST.ELF", program);
+    }
+    PASS();
+}
+
 TEST boot2_that_is_missing_or_bad_is_refused(void) {
     char program[8], boot[64];
     const char none[] = "BOOT = cdrom0:\\A.ELF;1\nBOOT2X\n";
     ASSERT_EQ(WL_ERR_NOT_FOUND, wl_ps2_cnf_boot2(none, sizeof none - 1, program, sizeof program, boot, sizeof boot));
+    const char other[] = "VER = 1.00\r\nBOOT20 = x\r\n";
+    ASSERT_EQ(WL_ERR_NOT_FOUND, wl_ps2_cnf_boot2(other, sizeof other - 1, program, sizeof program, boot, sizeof boot));
+    const char nothing[] = "BOOT2 =\r\nVER = 1.00\r\n";
+    ASSERT_EQ(WL_ERR_FORMAT, wl_ps2_cnf_boot2(nothing, sizeof nothing - 1, program, sizeof program, boot, sizeof boot));
     const char empty[] = "BOOT2 = cdrom0:\\;1\n";
     ASSERT_EQ(WL_ERR_FORMAT, wl_ps2_cnf_boot2(empty, sizeof empty - 1, program, sizeof program, boot, sizeof boot));
     const char binary[] = "BOOT2 = cdrom0:\\A\x01.ELF;1\n";
@@ -117,6 +139,7 @@ SUITE(ps2_wii_runner_suite) {
     RUN_TEST(options_split_on_blanks_quotes_and_comments);
     RUN_TEST(options_that_do_not_fit_or_are_malformed_are_refused);
     RUN_TEST(boot2_names_the_program_and_the_guest_argv0);
+    RUN_TEST(boot2_written_oddly_names_the_same_program);
     RUN_TEST(boot2_that_is_missing_or_bad_is_refused);
     RUN_TEST(a_classic_controller_maps_by_position);
     RUN_TEST(a_gamecube_pad_and_a_sideways_remote_share_a_port);

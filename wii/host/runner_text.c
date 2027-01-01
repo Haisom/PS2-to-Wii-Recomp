@@ -74,21 +74,32 @@ static WlResult copy_out(const char *from, size_t n, char *out, size_t out_size)
     return WL_OK;
 }
 
+static bool is_boot2(const char *word) {
+    for (int i = 0; i < 4; i++) {
+        if ((word[i] & ~0x20) != "BOOT"[i]) {
+            return false;
+        }
+    }
+    return word[4] == '2';
+}
+
 WlResult wl_ps2_cnf_boot2(const char *cnf, size_t size, char *out, size_t out_size, char *boot, size_t boot_size) {
     if (cnf == NULL || out == NULL || boot == NULL) {
         return WL_ERR_ARG;
     }
-    size_t at = 0;
+    // (as the converter and the runtime read it: a byte order mark passed over, a line ended by either character, the
+    // name in any case)
+    size_t at = size >= 3 && memcmp(cnf, "\xEF\xBB\xBF", 3) == 0 ? 3u : 0u;
     while (at < size) {
         size_t end = at;
-        while (end < size && cnf[end] != '\n') {
+        while (end < size && cnf[end] != '\n' && cnf[end] != '\r') {
             end++;
         }
         size_t k = at;
         while (k < end && (cnf[k] == ' ' || cnf[k] == '\t')) {
             k++;
         }
-        if (end - k >= 5 && memcmp(cnf + k, "BOOT2", 5) == 0) {
+        if (end - k >= 5 && is_boot2(cnf + k)) {
             k += 5;
             while (k < end && (cnf[k] == ' ' || cnf[k] == '\t')) {
                 k++;
@@ -102,7 +113,7 @@ WlResult wl_ps2_cnf_boot2(const char *cnf, size_t size, char *out, size_t out_si
                 k++;
             }
             size_t vend = end;
-            while (vend > k && (cnf[vend - 1] == '\r' || cnf[vend - 1] == ' ' || cnf[vend - 1] == '\t')) {
+            while (vend > k && (cnf[vend - 1] == ' ' || cnf[vend - 1] == '\t')) {
                 vend--;
             }
             for (size_t i = k; i < vend; i++) {
