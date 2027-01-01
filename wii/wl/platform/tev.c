@@ -925,3 +925,13 @@ WlResult wl_tev_apply(const WlTevProgram *p) {
 void wl_tev_apply_unchecked(const WlTevProgram *p) {
     wl_tev_apply_unchecked_ex(p, 0);
 }
+
+static int g_regsync;
+
+void wl_tev_set_regsync(int mode) {
+    g_regsync = mode < 0 ? 0 : mode > 2 ? 2 : mode;
+}
+
+int wl_tev_regsync(void) {
+    return g_regsync;
+}

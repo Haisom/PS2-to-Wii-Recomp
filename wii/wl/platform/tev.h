@@ -330,3 +330,8 @@ WlResult wl_tev_apply(const WlTevProgram *p);
 WlResult wl_tev_apply_ex(const WlTevProgram *p, uint32_t flags);
 void wl_tev_apply_unchecked(const WlTevProgram *p);
 void wl_tev_apply_unchecked_ex(const WlTevProgram *p, uint32_t flags); // the backends' one entry point
+// Before a program's TEV register preloads (GX_SetTevColor): 1 a GX_PixModeSync, 2 a GX_DrawDone (a full drain, for a
+// diagnosis), 0 (the default) neither. A console's GX was seen to give some pixels still in flight the new value, or
+// the wrong one (xi-on-anything: a crowd's colours, right in Dolphin); the SDK's GDTev.c syncs at the same place.
+void wl_tev_set_regsync(int mode);
+int wl_tev_regsync(void);

@@ -124,6 +124,14 @@ void wl_tev_apply_unchecked_ex(const WlTevProgram *p, uint32_t flags) {
             GX_SetTevKColor((u8)(GX_KCOLOR0 + k), unpack(p->konst[k]));
         }
     }
+    if (send.preload != 0 && wl_tev_regsync() != 0) {
+        // (the pixels in flight drained before the register loads: tev.h)
+        if (wl_tev_regsync() == 2) {
+            GX_DrawDone();
+        } else {
+            GX_PixModeSync();
+        }
+    }
     for (u8 r = 0; r < WL_TEV_REG_COUNT; r++) {
         if ((send.preload & (1u << r)) != 0) {
             GX_SetTevColor(r, unpack(p->preload[r]));

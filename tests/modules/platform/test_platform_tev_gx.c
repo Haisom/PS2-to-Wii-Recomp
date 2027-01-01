@@ -124,6 +124,41 @@ TEST recipes_leave_gx_as_the_hand_written_code_did(void) {
     PASS();
 }
 
+static unsigned line_of(const char *start) {
+    for (unsigned i = 0; i < g_gx_stub_log_count; i++) {
+        if (strncmp(g_gx_stub_log[i], start, strlen(start)) == 0) {
+            return i + 1u;
+        }
+    }
+    return 0;
+}
+
+// The pixels in flight are drained before a colour register's load, and only then: not for a program without one.
+TEST a_register_load_waits_for_the_pixels_when_told_to(void) {
+    WlTevProgram p;
+    wl_tev_program_init(&p);
+    (void)wl_tev_add_stage(&p);
+    gx_stub_reset();
+    wl_tev_set_regsync(1);
+    wl_tev_apply_unchecked(&p);
+    ASSERT_EQ(0u, line_of("GX_PixModeSync"));
+    wl_tev_preload(&p, WL_TEV_REG2, 0xAABBCCDDu);
+    gx_stub_reset();
+    wl_tev_apply_unchecked(&p);
+    ASSERT(line_of("GX_PixModeSync") != 0u);
+    ASSERT(line_of("GX_PixModeSync") < line_of("GX_SetTevColor "));
+    gx_stub_reset();
+    wl_tev_set_regsync(2);
+    wl_tev_apply_unchecked(&p);
+    ASSERT_EQ(0u, line_of("GX_PixModeSync"));
+    ASSERT(line_of("GX_DrawDone") != 0u && line_of("GX_DrawDone") < line_of("GX_SetTevColor "));
+    gx_stub_reset();
+    wl_tev_set_regsync(0);
+    wl_tev_apply_unchecked(&p);
+    ASSERT_EQ(0u, line_of("GX_PixModeSync") + line_of("GX_DrawDone"));
+    PASS();
+}
+
 TEST apply_writes_every_field(void) {
     WlTevProgram p;
     wl_tev_program_init(&p);
@@ -321,6 +356,7 @@ TEST orders_follow_the_maps(void) {
 
 SUITE(tev_gx_suite) {
     RUN_TEST(recipes_leave_gx_as_the_hand_written_code_did);
+    RUN_TEST(a_register_load_waits_for_the_pixels_when_told_to);
     RUN_TEST(apply_writes_every_field);
     RUN_TEST(apply_refuses_an_invalid_program);
     RUN_TEST(unused_swap_tables_are_left_alone);

@@ -249,6 +249,7 @@ void GX_SetTexCopySrc(u16 left, u16 top, u16 w, u16 h);
 void GX_SetTexCopyDst(u16 w, u16 h, u32 format, u8 mipmap);
 void GX_CopyTex(void *dest, u8 clear);
 void GX_PixModeSync(void);
+void GX_DrawDone(void);
 void GX_TexModeSync(void);
 void GX_SetCopyClear(GXColor color, u32 zvalue);
 void GX_InvalidateTexAll(void);
