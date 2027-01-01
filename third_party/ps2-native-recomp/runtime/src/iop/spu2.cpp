@@ -962,20 +962,36 @@ void feed_input(int core) {
     }
 }
 
-void render_input(int core, const Routing &route, std::int32_t *dry, std::int32_t *wet, std::int16_t &raw_l, std::int16_t &raw_r) {
+// The core's input (the streamed music) into the batch: the frames that wait, up to a batch of them. What is read of the
+// input's ring in sound memory is looked at for the interrupt address a run at a time (up to the ring's end), and the
+// volumes are worked out once. T: what the mixer sums in. raw_l, raw_r: the frames as they came, or null.
+template <typename T>
+void render_input(int core, const Routing &route, T (*dry)[2], T (*wet)[2], std::int16_t *raw_l, std::int16_t *raw_r) {
     Core &k = g_cores[core];
-    if (!k.input_count) return;
-    const unsigned slot = k.input_read;
-    check_irq(kInputBase[core] + slot, 1);
-    raw_l = k.input[slot][0];
-    raw_r = k.input[slot][1];
-    const std::int32_t l = k.input[slot][0] * static_cast<std::int16_t>(k.bvol[0]) >> 15, r = k.input[slot][1] * static_cast<std::int16_t>(k.bvol[1]) >> 15;
-    dry[0] += l;
-    dry[1] += r;
-    if (route.input_wet[0]) wet[0] += l;
-    if (route.input_wet[1]) wet[1] += r;
-    k.input_read = (k.input_read + 1) % kInputFrames;
-    --k.input_count;
+    const unsigned count = std::min(kBatch, k.input_count);
+    if (!count) return;
+    const std::int32_t volume_l = static_cast<std::int16_t>(k.bvol[0]), volume_r = static_cast<std::int16_t>(k.bvol[1]);
+    unsigned slot = k.input_read;
+    for (unsigned n = 0; n < count;) {
+        const unsigned end = n + std::min(count - n, kInputFrames - slot);
+        check_irq(kInputBase[core] + slot, end - n);
+        for (; n < end; ++n, ++slot) {
+            const std::int16_t from_l = k.input[slot][0], from_r = k.input[slot][1];
+            if (raw_l) {
+                raw_l[n] = from_l;
+                raw_r[n] = from_r;
+            }
+            if (!dry) continue;
+            const T l = static_cast<T>(from_l * volume_l >> 15), r = static_cast<T>(from_r * volume_r >> 15);
+            dry[n][0] += l;
+            dry[n][1] += r;
+            if (route.input_wet[0]) wet[n][0] += l;
+            if (route.input_wet[1]) wet[n][1] += r;
+        }
+        slot %= kInputFrames;
+    }
+    k.input_read = slot;
+    k.input_count -= count;
 }
 
 std::int32_t master(std::uint16_t reg) { return reg & 0x8000u ? 0x7FFF : static_cast<std::int16_t>(reg << 1); }
@@ -1216,17 +1232,7 @@ void mix_float(std::int16_t *out, std::int16_t (*rings)[8][kBatch]) {
             if (mine) ps2_spu2_to16(mine, rings[c][i == 1 ? 2 : 3], kBatch / 2);
         }
         ps2_spu2_split16(sum[c][0], rings[c][4], rings[c][5], kBatch);
-        if (k.input_count) {
-            std::int16_t unused[2];
-            for (unsigned n = 0; n < kBatch; ++n) {
-                std::int32_t d[2] = {}, w[2] = {};
-                render_input(c, route, d, w, c ? unused[0] : rings[0][0][n], c ? unused[1] : rings[0][1][n]);
-                sum[c][n][0] += static_cast<float>(d[0]);
-                sum[c][n][1] += static_cast<float>(d[1]);
-                wet[c][n][0] += static_cast<float>(w[0]);
-                wet[c][n][1] += static_cast<float>(w[1]);
-            }
-        }
+        render_input(c, route, sum[c], wet[c], c ? nullptr : rings[0][0], c ? nullptr : rings[0][1]);
         if (route.reverb) {
             ps2_spu2_split16(wet[c][0], rings[c][6], rings[c][7], kBatch);
             run_reverb_float(c, g_next_tick / (2 * kCyclesPerSample), wet[c], sum[c]);
@@ -1318,9 +1324,7 @@ void tick() {
             run_noise(k, noise);
             for (Voice &v : k.voices)
                 if (v.key_on || v.phase != kOff || v.pitch) run_voice_unheard(v);
-            std::int32_t dry[2] = {}, wet[2] = {};
-            std::int16_t unused[2];
-            for (unsigned n = 0; n < kBatch; ++n) render_input(c, route, dry, wet, c ? unused[0] : rings[0][0][n], c ? unused[1] : rings[0][1][n]);
+            render_input<std::int32_t>(c, route, nullptr, nullptr, c ? nullptr : rings[0][0], c ? nullptr : rings[0][1]);
         }
         static constexpr std::int32_t kSilent[2] = {};
         note_batch(kSilent, 0);
@@ -1361,9 +1365,7 @@ void tick() {
             rings[c][4][n] = clamp16(sum[c][n][0]);
             rings[c][5][n] = clamp16(sum[c][n][1]);
         }
-        std::int16_t unused[2];
-        for (unsigned n = 0; n < kBatch; ++n)
-            render_input(c, route, sum[c][n], wet[c][n], c ? unused[0] : rings[0][0][n], c ? unused[1] : rings[0][1][n]);
+        render_input(c, route, sum[c], wet[c], c ? nullptr : rings[0][0], c ? nullptr : rings[0][1]);
         if (route.reverb) {
             run_reverb(g_cores[c], g_next_tick / (2 * kCyclesPerSample), wet[c], echo[c], g_last_echo[c]);
             for (unsigned n = 0; n < kBatch; ++n) {
