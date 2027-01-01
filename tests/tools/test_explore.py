@@ -42,6 +42,30 @@ class Explore(unittest.TestCase):
         self.assertEqual(explore.busiest(counts, 97), ["a", "b", "c"])
         self.assertEqual(explore.busiest({}, 97), [])
 
+    def test_what_a_check_of_strips_found(self):
+        with tempfile.TemporaryDirectory() as folder:
+            report = Path(folder) / "strips.txt"
+            report.write_text("0123456789ABCDEF tft 12 400 wrong: 0 0 0 0 0; 3; 0.06 2.5\n"
+                              "1123456789ABCDEF - 1 20 wrong: 0 0 2 0 0; 0; 0.06 1e+06\n"
+                              "2123456789ABCDEF t 0 0 wrong: 0 0 0 0 0; 9; 0 0\n"
+                              "3123456789ABCDEF t 5 200 wrong: 0 0 2 0 0; 0; 0.06 1\n"
+                              "4123456789ABCDEF t 5 2000 wrong: 0 0 0 0 1; 0; 0.06 1\n")
+            ways, wrong = explore.found_by_check(report)
+            self.assertEqual(ways, {"0123456789ABCDEF tft", "1123456789ABCDEF -", "3123456789ABCDEF t", "4123456789ABCDEF t"})  # (the third was refused each time)
+            self.assertEqual(wrong, {"1123456789ABCDEF", "4123456789ABCDEF"})
+            self.assertEqual(explore.found_by_check(Path(folder) / "none"), (set(), set()))
+
+    def test_how_far_pictures_are_apart(self):
+        with tempfile.TemporaryDirectory() as folder:
+            runs = [Path(folder) / n for n in "abc"]
+            for run, pixels in zip(runs, (bytes(300), bytes([32]) * 297 + b"\0\x21\0", bytes(300))):
+                (run / "frames").mkdir(parents=True)
+                (run / "frames" / "1.ppm").write_bytes(b"P6\n10 10\n255\n" + pixels)
+            (runs[2] / "frames" / "2.ppm").write_bytes(b"")
+            self.assertEqual(explore.far_apart(runs[0], runs[0]), 0.0)
+            self.assertAlmostEqual(explore.far_apart(runs[0], runs[1]), 0.01)
+            self.assertEqual(explore.far_apart(runs[0], runs[2]), 1.0)
+
     def test_runs_are_the_same_by_memory_and_pictures(self):
         with tempfile.TemporaryDirectory() as folder:
             runs = [Path(folder) / n for n in ("one", "other")]

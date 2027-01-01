@@ -35,6 +35,7 @@
 
 void register_generated_code();
 void register_generated_vu();
+void register_generated_strips();
 void register_generated_iop();
 
 int main(int argc, char **argv);
@@ -152,6 +153,7 @@ int main(int argc, char **argv) {
     ps2::g_options.program_path = program;
     register_generated_code();
     register_generated_vu();
+    register_generated_strips();
     register_generated_iop();
     ps2wii::title::start();
     std::uint32_t entry = 0;

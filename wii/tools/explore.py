@@ -22,6 +22,10 @@ It ends when a run needs nothing new, or after --rounds, and then tunes the tran
   * Status flags of the vector sums are worked out only where the game's main code reads them (eerecomp --vu0-flags-readers),
     which a fast form of those sums needs. Only when no recorded VU0 program reads flags.
 
+  * Vector programs that only move and light a strip's vertices leave that to GX (vu_strips.py), in generated/vu1_strips.cpp.
+    Only the ways the runs were seen to go (strips.txt) are kept. Every strip is held against the packet the program itself
+    makes, and the pictures GX makes are compared with and without; strips_left.txt names the programs that stay as they are.
+
 The run is then repeated, and has to leave the same pictures and the same memory: what changes them is taken back. Busy means busy
 on this machine, in what was run: let the runs reach the scenes that matter.
 
@@ -35,6 +39,7 @@ holds the game's code: keep it outside Git. The loop is port.sh's of ps2-native-
 import argparse
 import bisect
 import collections
+import concurrent.futures
 import os
 import re
 import shutil
@@ -45,6 +50,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 WINDOWS = Path(__file__).resolve().with_name('windows.py')
+STRIPS = Path(__file__).resolve().with_name('vu_strips.py')
 PNACH = Path(__file__).resolve().with_name('pnach.py')
 CLOCK = '1104537600'  # (the PS2's clock in every run, 1 January 2005: games keep the time in memory, and the runs are compared)
 
@@ -97,6 +103,7 @@ def translate(a, work, log, hot=(), flags_by_readers=False):
         tuned += ['--held-units', work / 'held.txt']
     call([a.eerecomp, a.program, '--entries', work / 'entries.txt', '--overlays', work / 'overlays', *a.toggles, *tuned, '--out', generated], log)
     call([a.vurecomp, work / 'vu1', generated, '--vu0-dir', work / 'vu0', *([] if a.exact else ['--fast'])], log)
+    (generated / 'vu1_strips.cpp').unlink(missing_ok=True)  # (strips() makes it, at the end)
     if hot:
         listed.write_text(''.join(u + '\n' for u in hot))
     else:
@@ -188,15 +195,113 @@ def tune(a, work, runner, log):
             if ended == 'ran to the end' and not new and not captured and same_run(before, after):
                 print(f'tuned: {len(units)} busy units, vector flags {"only where they are read" if flags else "everywhere"}'
                       + (f' ({len(readers)} VU0 programs may read them)' if readers else '') + '; the run is the same', flush=True)
-                return
+                break
             print(f'tuning taken back ({len(units)} busy units, vector flags {"only where they are read" if flags else "everywhere"}): the run differs', flush=True)
-        if ways:
-            translate(a, work, log)
-            build(a, work, log)
-        print('not tuned', flush=True)
+        else:
+            if ways:
+                translate(a, work, log)
+            print('not tuned', flush=True)
+        if not a.exact:
+            strips(a, work, log, before)
+        build(a, work, log)
     finally:
         for folder in (before, after):
             shutil.rmtree(folder, ignore_errors=True)
+
+
+def found_by_check(path):
+    """What a run with PS2_VU_STRIP_CHECK wrote (wii/gs/vu_strips.hpp): the ways it went, and the programs with wrong strips. Of
+    the colours one vertex in a hundred may be clearly off: GX lights with normals of unit length, a skinned model's are not all."""
+    ways, wrong = set(), set()
+    for line in path.read_text().splitlines() if path.exists() else []:
+        m = re.fullmatch(r'([0-9A-F]{16}) ([tf]+|-) (\d+) (\d+) wrong: ([\d ]+); \d+; \S+ \S+', line)
+        if m and int(m.group(3)):
+            ways.add(f'{m.group(1)} {m.group(2)}')
+            place, depth, colour, texture, cut = map(int, m.group(5).split())
+            if place or depth or texture or cut or colour * 100 > int(m.group(4)):
+                wrong.add(m.group(1))
+    return ways, wrong
+
+
+def far_apart(one, other, most=24):
+    """The largest share of a picture's pixels that two runs draw clearly differently (more than 32 of 255), over at most `most`
+    of their pictures; 1 when the runs did not draw the same ones."""
+    names = sorted(f.name for f in (one / 'frames').iterdir())
+    if names != sorted(f.name for f in (other / 'frames').iterdir()):
+        return 1.0
+    share = 0.0
+    for name in names[::max(1, -(-len(names) // most))]:
+        x, y = (one / 'frames' / name).read_bytes(), (other / 'frames' / name).read_bytes()
+        if x == y:
+            continue
+        if len(x) != len(y) or b'255\n' not in x[:30]:
+            return 1.0
+        start = x.index(b'255\n') + 4
+        off = bytearray((len(x) - start) // 3)
+        for c in range(3):
+            for i, (p, q) in enumerate(zip(x[start + c::3], y[start + c::3])):
+                if p - q > 32 or q - p > 32:
+                    off[i] = 1
+        share = max(share, sum(off) / len(off))
+    return share
+
+
+def strips(a, work, log, before):
+    """Strips GX can move itself (vu_strips.py), if the run is the same with them. Prints what was done."""
+    made, seen, left = work / 'generated' / 'vu1_strips.cpp', work / 'strips.txt', work / 'strips_left.txt'
+    ways, leave = set(seen.read_text().splitlines()) if seen.exists() else set(), set(left.read_text().split()) if left.exists() else set()
+
+    def write(*more):
+        left.write_text(''.join(k + '\n' for k in sorted(leave)))
+        call([sys.executable, STRIPS, work / 'vu1', made, '--leave', left, *more], log)
+        return build(a, work, log) if made.exists() else None
+
+    def checked(runner, name, only=()):
+        folder, report = work / name, work / f'{name}.txt'
+        report.unlink(missing_ok=True)
+        ended = play(a, work, runner, folder, PS2_VU_STRIP_CHECK=str(report), **({'PS2_VU_STRIP_ONLY': ','.join(only)} if only else {}))
+        answer = ended and same_run(before, folder), *found_by_check(report)
+        shutil.rmtree(folder, ignore_errors=True)
+        report.unlink(missing_ok=True)
+        return answer
+
+    runner = write()
+    if runner is None:
+        print('no strips for GX: no vector program only moves and lights one', flush=True)
+        return
+    for _ in range(3):
+        same, went, wrong = checked(runner, 'strips')
+        if same and not wrong:
+            break
+        if not same:  # (each program alone, to find the ones the run changes with)
+            keys = sorted({w.split()[0] for w in went} - wrong)
+            with concurrent.futures.ThreadPoolExecutor(min(4, a.jobs or 4)) as pool:
+                wrong |= {k for k, (alone, _, _) in zip(keys, pool.map(lambda k: checked(runner, f'strips_{k}', (k,)), keys)) if not alone}
+            wrong = wrong or set(keys)
+        leave |= wrong
+        runner = write()
+        if runner is None:
+            break
+    else:
+        same = False
+    ways = {w for w in ways | went if w.split()[0] not in leave} if runner and same else set()
+    seen.write_text(''.join(w + '\n' for w in sorted(ways)))
+    runner = write('--keep', seen) if ways else None
+    if runner:
+        with concurrent.futures.ThreadPoolExecutor(2) as pool:
+            plain, moved = work / 'gx', work / 'gx_strips'
+            ended = list(pool.map(lambda way: play(a, work, runner, way[0], PS2_GS='gpu', **way[1]), ((plain, {'PS2_NO_VU_STRIPS': '1'}), (moved, {}))))
+        share = far_apart(plain, moved) if all(ended) and (plain / 'ram.bin').read_bytes() == (moved / 'ram.bin').read_bytes() else 1.0
+        for folder in (plain, moved):
+            shutil.rmtree(folder, ignore_errors=True)
+        if share <= 0.02:
+            print(f'strips for GX: {len({w.split()[0] for w in ways})} vector programs leave their vertices to it'
+                  + (f', {len(leave)} do not fit' if leave else '') + f'; the run is the same, at most {100 * share:.2f}% of a picture is drawn differently', flush=True)
+            return
+        print('strips for GX taken back: ' + ('the run differs' if share == 1.0 else f'{100 * share:.1f}% of a picture is drawn differently'), flush=True)
+    else:
+        print(f'no strips for GX: {"the run went through none" if same and not leave else "the run differs with them"}', flush=True)
+    made.unlink(missing_ok=True)
 
 
 def build(a, work, log):
@@ -206,19 +311,25 @@ def build(a, work, log):
     return folder / 'ps2check'
 
 
+def play(a, work, runner, folder, log=None, misses=None, **more):
+    """One run into a folder: its memory and its pictures. Whether it ran to the end."""
+    shutil.rmtree(folder, ignore_errors=True)
+    (folder / 'frames').mkdir(parents=True)
+    log = log or folder / 'log'
+    with open(log, 'w') as out:
+        code = subprocess.run([*a.emulator.split(), str(runner), '--disc', str(a.disc), '--frames', str(a.frames), *(['--misses', str(misses)] if misses else []), '--clock', CLOCK,
+                               '--frames-dir', str(folder / 'frames'), '--frame-every', '30', *a.more], env=dict(os.environ, PS2_DUMP=str(folder / 'ram.bin'), **more),
+                              stdout=out, stderr=subprocess.STDOUT).returncode
+    return not code and (folder / 'ram.bin').exists()
+
+
 def run(a, work, runner):
     """One run: (how it ended, new entries, new images, vector programs)."""
     last = work / 'last'  # (what two runs are compared by)
-    shutil.rmtree(last, ignore_errors=True)
-    (last / 'frames').mkdir(parents=True)
     misses, dump, samples, log = work / 'misses.txt', last / 'ram.bin', work / 'samples.txt', work / 'explore.log'
     for old in (misses, samples):
         old.unlink(missing_ok=True)
-    env = dict(os.environ, PS2_DUMP=str(dump), PS2_PC_SAMPLES=str(samples), PS2_VU_RECORD=str(work / 'vu1'), PS2_VU0_RECORD=str(work / 'vu0'))
-    with open(log, 'w') as out:
-        code = subprocess.run([*a.emulator.split(), str(runner), '--disc', str(a.disc), '--frames', str(a.frames), '--misses', str(misses), '--clock', CLOCK,
-                               '--frames-dir', str(last / 'frames'), '--frame-every', '30', *a.more], env=env,
-                              stdout=out, stderr=subprocess.STDOUT).returncode
+    code = 0 if play(a, work, runner, last, log, misses, PS2_PC_SAMPLES=str(samples), PS2_VU_RECORD=str(work / 'vu1'), PS2_VU0_RECORD=str(work / 'vu0')) else 1
     captured = 0
     if dump.exists():
         r = subprocess.run([sys.executable, str(WINDOWS), 'capture', str(a.program), str(dump), str(work / 'overlays'), str(misses)],
@@ -231,7 +342,7 @@ def run(a, work, runner):
     subprocess.run([sys.executable, str(WINDOWS), 'fold', str(work / 'overlays'), str(work / 'entries.txt')], check=True, capture_output=True)
     text = log.read_text(errors='replace')
     halted = re.search(r'^\[ee\] halted: (.*)$', text, re.M)
-    ended = halted.group(1) if halted and halted.group(1) != 'frame limit reached' else 'ran to the end' if not code else f'ended with code {code}: see {log}'
+    ended = halted.group(1) if halted and halted.group(1) != 'frame limit reached' else 'ran to the end' if not code else f'did not end as it should: see {log}'
     return ended, new, captured
 
 

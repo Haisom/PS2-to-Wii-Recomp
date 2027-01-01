@@ -8,6 +8,7 @@
 //
 // What it does not do yet is counted and named once in the log (`[gx] ...`).
 #include "ps2/spans.hpp"
+#include "gs/strip_lights.hpp"
 #include "ps2/phase.hpp"
 #include "gs/gpu/gpu.hpp"
 
@@ -2969,8 +2970,21 @@ bool strip_transform(const gs::StripTransform &t, const gs::StripSpace &space) {
     }
     lap(0xD002u);
     if (!mode || was.t.cull != t.cull) wl_gx_direct_cull(t.cull ? kCullClockwise : WL_GX_CULL_NONE);
-    if (!mode || !same_words(was.t.z, t.z) || !same_words(was.t.w, t.w) || was.ofx != space.ofx || was.ofy != space.ofy ||
-        was.zscale != space.zscale) {
+    // (W the same for every vertex, a flat view: GX's orthographic projection, its eye space the GS's X, Y and Z)
+    const bool flat = !palette && t.w[0] == 0.0f && t.w[1] == 0.0f && t.w[2] == 0.0f && t.w[3] > 0.0f;
+    if (flat && (!mode || !same_words(was.t.w, t.w) || was.ofx != space.ofx || was.ofy != space.ofy || was.zscale != space.zscale)) {
+        float p[4][4];
+        std::memset(p, 0, sizeof p);
+        p[0][0] = 2.0f / static_cast<float>(kEfbW);
+        p[0][3] = -1.0f - 2.0f * space.ofx / static_cast<float>(kEfbW);
+        p[1][1] = -2.0f / static_cast<float>(kEfbH);
+        p[1][3] = 1.0f + 2.0f * space.ofy / static_cast<float>(kEfbH);
+        p[2][2] = space.zscale;
+        p[2][3] = -1.0f - kBehind * space.zscale;
+        p[3][3] = 1.0f;
+        wl_gx_direct_projection(const_cast<const float (*)[4]>(p), true);
+    } else if (!flat && (!mode || !same_words(was.t.z, t.z) || !same_words(was.t.w, t.w) || was.ofx != space.ofx || was.ofy != space.ofy ||
+        was.zscale != space.zscale)) {
         const float ww = t.w[0] * t.w[0] + t.w[1] * t.w[1] + t.w[2] * t.w[2];
         const float za = ww > 0.0f ? (t.z[0] * t.w[0] + t.z[1] * t.w[1] + t.z[2] * t.w[2]) / ww : 0.0f;
         const float zb = t.z[3] - za * t.w[3];
@@ -2988,13 +3002,14 @@ bool strip_transform(const gs::StripTransform &t, const gs::StripSpace &space) {
         wl_gx_direct_projection(const_cast<const float (*)[4]>(p), false);
     }
     lap(0xD003u);
-    if (!mode || !same_words(was.t.x, t.x) || !same_words(was.t.y, t.y) || !same_words(was.t.w, t.w)) {
+    if (!mode || !same_words(was.t.x, t.x) || !same_words(was.t.y, t.y) || !same_words(was.t.w, t.w) || (flat && !same_words(was.t.z, t.z))) {
         palette_forget();  // (the palette's matrices are bones times these rows)
         float m[3][4];
         for (int i = 0; i < 4; ++i) {
             m[0][i] = t.x[i];
             m[1][i] = t.y[i];
             m[2][i] = -t.w[i];
+            if (flat) m[0][i] = t.x[i] / t.w[3], m[1][i] = t.y[i] / t.w[3], m[2][i] = t.z[i] / t.w[3];
         }
         wl_gx_direct_position_matrix(const_cast<const float (*)[4]>(m));
     }
@@ -3004,23 +3019,16 @@ bool strip_transform(const gs::StripTransform &t, const gs::StripSpace &space) {
             WlGxDirectLighting l;
             std::memset(&l, 0, sizeof l);
             l.normal_matrix[0][0] = l.normal_matrix[1][1] = l.normal_matrix[2][2] = 1.0f;
-            const auto byte = [](float v) { return static_cast<std::uint8_t>(v <= 0.0f ? 0 : v >= 255.0f ? 255 : static_cast<int>(v + 0.5f)); };
-            for (int i = 0; i < 3; ++i) {
-                // (GX's direction is of unit length: the row's length goes into the colour)
-                const float *const row = t.light[i];
-                const float length = ps2::root(row[0] * row[0] + row[1] * row[1] + row[2] * row[2]);
+            const ps2wii::GxLights held = ps2wii::gx_lights(t);
+            for (int i = 0; i < held.count; ++i) {
                 float *const direction = i == 0 ? l.direction[0] : l.extra_direction[i - 1];
                 std::uint8_t *const colour = i == 0 ? l.color[0] : l.extra_color[i - 1];
-                direction[2] = 1.0f;
-                for (int k = 0; k < 3; ++k) {
-                    if (length > 0.0f) direction[k] = row[k] / length;
-                    colour[k] = byte(t.colour[i][k] * length);
-                }
+                for (int k = 0; k < 3; ++k) direction[k] = held.direction[i][k], colour[k] = held.colour[i][k];
                 colour[3] = 0xFF;
             }
-            for (int k = 0; k < 3; ++k) l.ambient[0][k] = byte(t.ambient[k]);
+            for (int k = 0; k < 3; ++k) l.ambient[0][k] = held.ambient[k];
             l.ambient[0][3] = 0xFF;
-            l.extra[0] = 3u;
+            l.extra[0] = static_cast<std::uint8_t>((1u << (held.count - 1)) - 1u);
             l.clamped = 1u;
             wl_gx_direct_lighting(&l);
             g_lights_sent = true;

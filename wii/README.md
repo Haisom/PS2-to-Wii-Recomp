@@ -24,7 +24,7 @@ Nothing from a game is committed: no disc files, generated code, dumps or frames
 | Path | What |
 |---|---|
 | `wl/` | modules of [WiiLibs](https://github.com/wize-logic/WiiLibs) |
-| `gs/` | the Graphics Synthesizer on GX, behind the runtime's drawing interface |
+| `gs/` | the Graphics Synthesizer on GX, behind the runtime's drawing interface, and the strips GX moves itself (`vu_strips.hpp`) |
 | `iop/` | the sound chip's mixing in paired singles |
 | `host/` | the runner (`main_wii.cpp`), its launcher, the PC checker (`check_main.cpp`), the disc reader, the linker script. `title.hpp` is what a title's own code is to the runner |
 | `loader/` | the small `boot.dol` the Homebrew Channel starts, which loads the runner |
@@ -118,6 +118,30 @@ the choices in `launcher.txt` in the title's folder (`sound`, `every_frame`, `di
 with a GameCube controller, a Wii Remote (sideways, or upright with a Nunchuk) or a Classic Controller. Options in
 `config.txt` win over it, and `--no-launcher` or `--net` leaves it out. HOME goes back to the loader's caller. A run that crashes shows a report and writes it to the card.
 
+## Vertices on the GPU
+
+A PS2 game moves and lights its vertices on vector unit 1, which is the processor's work here. Where a program does no more
+than that, GX does it instead: `tools/vu_strips.py` runs every recorded program as expressions, takes the ways through it
+whose strips are a matrix, a division by W, up to three lights, and triangles left out by the GS's range or by their turn, and
+writes `generated/vu1_strips.cpp`, which hands GX the vertices as the game stores them (`gs/vu_strips.hpp`). `explore.py` does
+this at the end of its tuning and keeps what holds:
+
+- Every strip of the run is held against the packet the program itself makes: places to a quarter of a pixel, depths, colours,
+  textures, and which triangles are drawn. The registers GX's way does not set are filled with junk. Memory and pictures have to
+  be the same, and a program they change with is left as it is (`strips_left.txt`).
+- The run is drawn by GX with and without the strips. At most 2% of a picture's pixels may differ clearly.
+
+What to know:
+
+- GX clips a triangle that reaches out of the GS's range, where a program leaves it out whole. A game's own clipper that looks
+  for those finds none, and has nothing to do.
+- Left on the processor: skinning (a place made of several matrices), programs whose vertices do not lie behind a quadword that
+  holds their number, strips that are not ST, RGBAQ and XYZF2, and everything a run did not go through.
+- GX lights with normals of unit length. Where a game's skinning leaves shorter ones, at a bent joint, the shade is a little
+  brighter than the console's.
+- Fog is not drawn, as on the way without this.
+- `PS2_NO_VU_STRIPS=1` leaves it out. `vu_strips.py <folder>/vu1 <out.cpp> --list` says of every program why it is left.
+
 ## A title of its own
 
 None is included here; [tekken5-wii](https://github.com/wize-logic/tekken5-wii) has one for Tekken 5. A game that needs more
@@ -181,6 +205,7 @@ it outside Git.
 | `step_census.py` | names what a stepped frame ran and touched (`--step-census`) |
 | `dolphin_hostprof.py`, `qemu_icount.py` | what a run costs Dolphin's host, and how many instructions it takes under QEMU |
 | `png_compare.py` | compares frames |
+| `vu_strips.py` | writes the code that leaves a vector program's vertices to GX (`explore.py` uses it) |
 | `vu_static.py`, `vu_sym.py`, `vudis.py`, `vu_body.py` | find, read and hash vector programs in a disc's code |
 | `ppc_islands.py` | assembles the Wii's units with the likely side of a test falling through |
 

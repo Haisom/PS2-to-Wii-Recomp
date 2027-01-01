@@ -58,7 +58,7 @@ set(PS2_RT_SOURCES
 # The GS: its front end (registers, transfers, the display) with GX as the drawing backend (gs/gx_gpu.cpp, PS2_GPU).
 # The software rasteriser is linked too: on the host and ppc-be it is the reference picture (PS2_GS=soft, or =both),
 # on the Wii nothing calls it.
-list(APPEND PS2_RT_SOURCES ${PS2_RT}/gs/gs.cpp ${PS2_RT}/gs/raster.cpp ${PS2_RT}/gs/queue.cpp gs/gx_gpu.cpp host/platform_start.cpp)
+list(APPEND PS2_RT_SOURCES ${PS2_RT}/gs/gs.cpp ${PS2_RT}/gs/raster.cpp ${PS2_RT}/gs/queue.cpp gs/gx_gpu.cpp gs/vu_strips.cpp host/platform_start.cpp)
 # PS2_WII_CONTRACT: whether the Wii's vector code may use a multiply and add in one instruction. "fast" is what the
 # console's processor does best, and with the programs in double precision (PS2_VU_DOUBLE, the Wii's default, whose
 # bits are not the other hosts' anyway) Dolphin runs it a little faster too: the default. "off" with
