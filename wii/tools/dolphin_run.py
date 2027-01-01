@@ -532,12 +532,12 @@ def copy_tree(source: Path, destination: Path) -> None:
     record_path.write_text(json.dumps(copied))
 
 
-SMALL_FILE = 1 << 20
+SMALL_FILE = 16 << 20  # (a PS2 memory card is 8.25 MB)
 
 
 def card_changes(source: Path, card: Path):
     """the files of the card (a folder) that are not in source (a folder) or differ from its: a different
-    size, or for a file of 1 MiB or less different bytes. A larger file of the same size counts as the same
+    size, or for a file of 16 MiB or less different bytes. A larger file of the same size counts as the same
     (a game's data is not read twice at every run; Dolphin may write every file back with a new time, so
     times say nothing). Relative paths, in order."""
     changed = []

@@ -180,18 +180,6 @@ bool open(const std::string &name, std::uint64_t size, Reader reader, Probe prob
 
 bool is_open() { return static_cast<bool>(g_reader); }
 
-bool read_bytes(std::uint64_t offset, void *out, std::size_t size) {
-    if (!g_reader || offset > g_size || size > g_size - offset) return false;
-    if (!size) return true;
-    const cost::Timer time_it(cost::kDisc);
-    if (cost::on()) cost::g_disc_bytes += size;
-    const auto got = g_reader(offset, out, size);
-#if defined(PS2WII_WII) && defined(PS2WII_BOOT_DIAGNOSTICS)
-    if (g_indexed) ps2wii::activity.disc_read(offset, size, got);
-#endif
-    return got == size;
-}
-
 namespace {
 
 // PS2_DISC_TRACE=<file>: every read as a line "<first sector> <sectors>", for a disc image cut down to what a run reads
@@ -207,6 +195,19 @@ void trace_read(std::uint32_t sector, std::uint32_t count) {
     }
 }
 
+}
+
+bool read_bytes(std::uint64_t offset, void *out, std::size_t size) {
+    if (!g_reader || offset > g_size || size > g_size - offset) return false;
+    if (!size) return true;
+    const cost::Timer time_it(cost::kDisc);
+    if (cost::on()) cost::g_disc_bytes += size;
+    const auto got = g_reader(offset, out, size);
+    if (size) trace_read(static_cast<std::uint32_t>(offset / kSector), static_cast<std::uint32_t>((offset + size - 1) / kSector - offset / kSector + 1));
+#if defined(PS2WII_WII) && defined(PS2WII_BOOT_DIAGNOSTICS)
+    if (g_indexed) ps2wii::activity.disc_read(offset, size, got);
+#endif
+    return got == size;
 }
 
 bool read(std::uint32_t sector, std::uint32_t count, void *out) {
