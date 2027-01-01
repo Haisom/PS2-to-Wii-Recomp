@@ -868,6 +868,11 @@ static void bats_exact(void) {
              (unsigned)i[4].upper);
 }
 
+void wl_platform_mem_bats_exact(void) {
+    mem2_bounds();
+    bats_exact();
+}
+
 // ---- This file's switches (platform.h wl_platform_mem_options) ----------------------------------
 
 void wl_platform_mem_options(const char *dir) {

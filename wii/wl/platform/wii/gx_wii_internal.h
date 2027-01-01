@@ -65,6 +65,8 @@ bool wl_gx_wii_in_primitive(void);
 void wl_gx_wii_primitive_ended(void);
 // A frame begins: the GX rules' feed (gx_direct_wii.c, armed with fifoverify: gx_rules.h) started or caught up.
 void wl_gx_wii_rules_frame(void);
+// A display list was called: its bytes watched until the next frame, armed with wl_gx_direct_rules alone.
+void wl_gx_wii_rules_list(const void *list, uint32_t bytes);
 // The GX recording (gx_record_wii.c, gx_record.h): its shadow begun right after GX_Init (armed before), the ring read
 // at a frame's start (a request begun or ended there) and at a primitive's end
 void wl_gx_wii_record_start(void *fifo, uint32_t bytes);

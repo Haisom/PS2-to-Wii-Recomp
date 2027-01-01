@@ -1006,6 +1006,10 @@ void wl_platform_os_options(const char *dir);
 // IOS publishes them, makes the BATs exact and arms the memory interface's watch
 // (wl_platform_mem_watch_arm). A null `dir`: every switch off. Host: nothing.
 void wl_platform_mem_options(const char *dir);
+// Only the BATs made exact (the views of exactly MEM1 and MEM2: mem_bats.h), logged as wl_platform_mem_options logs
+// them, for a program that does not call it. After wl_mem_init; where the BATs are not libogc's it leaves them and says
+// so. Needed before a WlCpuTune with spd0 (hwcount.h). Host: nothing.
+void wl_platform_mem_bats_exact(void);
 // The console's memory interface reports an access by any master (processor, GP, VI, DI, DSP)
 // between MEM1's end and 64 MB, or one a protected range forbids, by an interrupt (Revolution SDK
 // OS guide 4.2; OSProtectRange). Armed, its faults are counted and the first and last kept; with

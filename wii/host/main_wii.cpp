@@ -253,7 +253,7 @@ bool parse_options(int argc, char **argv) {
         }
         else if (a == "--frames" && more) ps2::g_options.max_frames = std::strtoull(argv[++i], nullptr, 10);
         else if (a == "--run" && more) g_run.run_frames = std::strtoull(argv[++i], nullptr, 10);
-        else if (a == "--l2old" || a == "--poison" || a == "--no-hwcount") {}  // (taken at start-up: main)
+        else if (a == "--l2old" || a == "--speculate" || a == "--poison" || a == "--no-hwcount") {}  // (taken at start-up: main)
         else if (a == "--net" && more) g_run.net = argv[++i];
         else if (a == "--net-pattern" && more) ++i;  // (taken as the stream opens: main)
         else if (a == "--fault-probe" && more) g_run.fault_probe = static_cast<std::uint32_t>(std::strtoul(argv[++i], nullptr, 10));
@@ -273,6 +273,14 @@ bool parse_options(int argc, char **argv) {
         else if (a == "--trace-threads") ps2::g_options.trace_threads = true;
         else if (a == "--trace-iop") ps2::g_options.trace_iop_modules = true;
         else if (a == "--disc" && more) g_run.disc_path = title_path(argv[++i]);
+        else if (a == "--patches" && more) {  // (the list tools/pnach.py writes, in the title's folder)
+            const std::string path = title_path(argv[++i]);
+            if (!ps2::load_patches(path)) {
+                WL_LOG_E(kTag, "--patches %s: not there", path.c_str());
+                return false;
+            }
+            WL_LOG_I(kTag, "--patches %s: %u", path.c_str(), static_cast<unsigned>(ps2::g_options.patches.size()));
+        }
         else if (a == "--memcard" && more) ps2::g_options.memcard_path = title_path(argv[++i]);
         else if (a == "--stack-kb" && more) g_run.stack_kb = static_cast<std::uint32_t>(std::strtoul(argv[++i], nullptr, 10));
         else if (a == "--iop-delay-floor" && more) ps2::g_options.iop_delay_floor = static_cast<std::uint32_t>(std::strtoul(argv[++i], nullptr, 10));
@@ -1043,6 +1051,11 @@ int main(int argc, char **argv) {
     // slow mode Nintendo's OS and libogc leave, for an A/B card.
     WlCpuTune tune{};
     tune.l2_fast = !start_switch(argc, argv, "--l2old");
+    // --speculate: a load behind a branch not decided yet may go to memory ahead of it (HID0[SPD] cleared). 3% off an Xbox
+    // title's frame on a console, in WiiLibs; not measured here, so asked for. First the block address translation
+    // covers exactly MEM1 and MEM2, so that no such load of a wild address reaches the bus.
+    tune.spd0 = start_switch(argc, argv, "--speculate");
+    if (tune.spd0) wl_platform_mem_bats_exact();
     WlCpuTuneReport tuned{};
     const bool l2_fast = wl_platform_cpu_tune(&tune, &tuned);
     // --poison: the heap's free memory filled with a pattern before anything takes it, as the console leaves it full of

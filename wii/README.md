@@ -65,7 +65,9 @@ a frame uses in MEM1.
 `wii/tools/explore.py work/assets/game.elf --disc game.iso --work <folder>` does steps 2 to 4 in a loop: it runs the game
 for some frames, collects the addresses it called that the translator had not found, the code it unpacked into memory and the
 vector programs it sent, and translates again until a run needs nothing new. `-- --press 400:start` and the like after it go
-to `ps2check`; run it again on the same folder to go further in.
+to `ps2check`; run it again on the same folder to go further in. `--pnach <file>` translates the game with a PCSX2 patch file
+(wide screen, 60 pictures a second, fixes) in it, `--pnach-section <name>` with one of its sections; the runner then takes
+`--patches patches.txt`.
 
 Code a game loads after its boot program (overlays, unpacked images) needs translating too. Where the loop cannot see it
 all (the image at the end of a run is the one it keeps), `PS2_CAPTURE_AOT_DIR=<folder>`,
@@ -88,6 +90,11 @@ With `PS2_FAST_FP`, the default, last bits differ. Recordings and captures are t
 `--memcard memcard.ps2` (in `config.txt`) puts a memory card in slot 1, a file in the title's folder that PCSX2 can read too.
 It stays in its file, behind a cache of 99 KB; `mcformat.py` makes a formatted one, and a missing file is an unformatted card.
 Without the option the slot is empty.
+
+Three things to try on a console, where Dolphin shows no difference: `--speculate` lets loads run ahead of a branch (3%
+off a frame in another of WiiLibs' runtimes, not measured here); `--env PS2_GX_TEV_SYNC=0` leaves out the pixel sync that
+keeps colours right on a console; `--env PS2_GX_RULES=1` checks every graphics command against the console's rules and
+writes what breaks one into the log.
 
 `-DPS2WII_TITLE=<title>` sets the folder's name. The launcher offers sound, frame skipping and diagnostics, and keeps
 the choices in `launcher.txt` in the title's folder (`sound`, `every_frame`, `diagnostics` as `key=0|1`). It is moved through
@@ -140,6 +147,7 @@ it outside Git.
 | Tool | What it does |
 |---|---|
 | `explore.py` | translates a game in rounds: runs it, and what was missing goes into the next translation |
+| `pnach.py` | fetches, lists and applies PCSX2 patch files (`explore.py --pnach` uses it) |
 | `windows.py` | keeps the code a game unpacks while it runs, from a memory dump (`explore.py` uses it) |
 | `disc.py`, `mkiso.py` | turn a CD dumped as BIN and CUE into an ISO, list and extract its files; make a small test disc |
 | `wii_package.py` | makes the Homebrew Channel app of a title in a zip (the target `ps2wii_app`): your own build, not to be passed on |

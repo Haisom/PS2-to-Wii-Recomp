@@ -187,6 +187,9 @@ void wl_platform_mem_options(const char *dir) {
     (void)dir;
 }
 
+void wl_platform_mem_bats_exact(void) {
+}
+
 void wl_platform_mem_watch_arm(bool guard) {
     (void)guard;
 }

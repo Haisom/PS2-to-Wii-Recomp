@@ -149,6 +149,10 @@ void wl_gx_direct_fifo_verify(uint32_t every) {
     (void)every; // (the console's: gx_direct.h)
 }
 
+void wl_gx_direct_rules(bool on) {
+    (void)on;
+}
+
 // (the Wii's bisection switches: kept, and nothing on the host left out for them)
 static WlGxBisect g_bisect;
 

@@ -285,6 +285,10 @@ void wl_gx_direct_set_xf_flush_safe(bool on);
 // (gx_fifo_verify.h); the first differences and a count logged ("FIFOVERIFY"). The Wii's; the host takes and
 // ignores it (its FIFO is a model: host/gx_fifo_check_host.h).
 void wl_gx_direct_fifo_verify(uint32_t every);
+// The GX rules alone (gx_rules.h), with the display lists kept in use and followed (fifoverify draws without them), and
+// each list a frame called summed again a frame on: one written over while the GPU may still have read it is named
+// ("list-changed"). The Wii's, as above.
+void wl_gx_direct_rules(bool on);
 // GX waited for after every primitive (`on`: the diagnostic switch "gxdrawsync", off by default): at
 // wl_gx_direct_primitive_end (and so wl_gx_direct_draw's end) a draw-sync token sent behind the primitive and
 // waited for, the processor doing nothing else (no wait work, the caller's lock kept: gx_wii.c's
