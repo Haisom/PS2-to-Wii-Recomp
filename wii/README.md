@@ -28,6 +28,7 @@ Nothing from a game is committed: no disc files, generated code, dumps or frames
 | `iop/` | the sound chip's mixing in paired singles |
 | `host/` | the runner (`main_wii.cpp`), its launcher, the PC checker (`check_main.cpp`), the disc reader, the linker script. `title.hpp` is what a title's own code is to the runner |
 | `loader/` | the small `boot.dol` the Homebrew Channel starts, which loads the runner |
+| `receiver/` | the app that takes one program after another over the network, from [XI on Anything](https://github.com/wize-logic/xi-on-anything), unchanged |
 | `cmake/` | build helpers. `Ps2Title.cmake` has `ps2_add_title`: a runner from a translation and, if there is any, a title's code |
 | `tools/` | assembler wrapper, disc and profile tools, runs in Dolphin and on a Wii |
 | `games/<title>/` | code of your own for one game; none is included |
@@ -123,6 +124,38 @@ Things to try on a console, where Dolphin shows no difference:
 the choices in `launcher.txt` in the title's folder (`sound`, `every_frame`, `diagnostics` as `key=0|1`). It is moved through
 with a GameCube controller, a Wii Remote (sideways, or upright with a Nunchuk) or a Classic Controller. Options in
 `config.txt` win over it, and `--no-launcher` or `--net` leaves it out. HOME goes back to the loader's caller. A run that crashes shows a report and writes it to the card.
+
+## Runs on a Wii
+
+Builds can be tried on a Wii over the network with nobody at it. The Wii waits in the receiver (`receiver/`) and comes back to it when a run ends.
+
+1. Build it: `cmake --build <build> --target receiver_app` makes `XI-Wiiload-Receiver.zip`. Unpack it onto the SD card.
+2. Put the game's disc on the card as `sd:/ps2/<title>/`. It is the one thing that is not sent.
+3. Start "XI Wiiload Receiver" in the Homebrew Channel. It shows the Wii's address, and RESET leaves it. The first PC that sends a whole program is the only one
+   it takes programs from afterwards.
+4. Run something:
+
+       wii/tools/wii_net_run.py --wii <address> --title <title> --name try -- --run 600
+
+The program goes to the card once and is sent again only when it has changed. `--file <local>[:<name>]` puts other files there, such as a save state.
+`--wait-receiver` only waits until the receiver is ready. Use this on a network you trust: nothing sent is encrypted, and the receiver knows its PC by the address alone.
+
+### Replays
+
+`replay.py` plays a list of scenes one after another and reports the speed of each. A scene is a save state, the controller's state from there on and a
+fixed clock, so the game goes the same way each time. A list is a text file:
+
+    * --sound
+    fight  --state fight3900.state --frames 600 --moves "60:square 200:lright:40" --mark 200:throw --shot 400
+    story  --state story4450.state --frames 600 --pads story.pads
+
+    wii/tools/replay.py run scenes.txt --wii <address> --title <title>
+    wii/tools/replay.py run scenes.txt --wii <address> --title <title> --baseline build/replay/<an earlier run>
+    wii/tools/replay.py record scenes.txt throw --wii <address> --title <title> --state fight3900.state
+
+`record` lets you play a scene with the controller once and adds it to the list. HOME ends it. Each run leaves the logs, pictures, `report.txt` and `report.json` in
+`build/replay/`. The exit status is 0 when all is well, 1 when a scene failed, 2 when nothing could run, and 3 when a phase got slower or a
+picture changed against `--baseline`. `--dolphin --sd <folder>` plays the same list in Dolphin. `replay.py --help` has the rest.
 
 ## Vector programs no run has sent
 
@@ -220,7 +253,8 @@ it outside Git.
 | `wavcheck.py` | looks for gaps, clicks and a wrong length in a sound recording (needs NumPy) |
 | `ps2_disc.py` | splits a disc image for FAT32, or packs the sectors some runs read |
 | `dolphin_run.py` | runs a program in Dolphin without a window and reports its log, pictures and time |
-| `wii_net_run.py` | sends a build to a Wii in the Homebrew Channel, runs it and brings back its log and files |
+| `wii_net_run.py` | sends a build to a Wii in the Homebrew Channel or the receiver, runs it and brings back its log and files |
+| `replay.py` | plays recorded scenes on a Wii or in Dolphin, reports their speed and compares it with an earlier run |
 | `wl_profile.py`, `profile_groups.py` | name the functions of a profile (`--profile`) and sum them by part, or write the list of hot units |
 | `step_census.py` | names what a stepped frame ran and touched (`--step-census`) |
 | `dolphin_hostprof.py`, `qemu_icount.py` | what a run costs Dolphin's host, and how many instructions it takes under QEMU |

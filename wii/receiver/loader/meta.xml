@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<app version="1">
+  <name>XI Wiiload Receiver</name>
+  <coder>xi-on-anything</coder>
+  <version>1.3</version>
+  <short_description>Receive XI builds over Wi-Fi</short_description>
+  <long_description>Use on a trusted LAN. Tap RESET at the prompt to save the PC address on SD. Delete apps/xi-receiver/peer.bin to forget it. Hold HOME in XI to come back. Press RESET while waiting to exit.</long_description>
+  <ahb_access/>
+</app>

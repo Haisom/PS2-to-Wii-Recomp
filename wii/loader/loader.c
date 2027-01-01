@@ -21,6 +21,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 // A DOL's header: seven text sections, eleven data sections (offsets in the file, addresses, sizes), the bss, the entry
 typedef struct {
@@ -85,7 +86,7 @@ static void back_to_hbc(void) {
 // (a message, then back to the Homebrew Channel after a few seconds; a network run's also to sd:/ps2/loader-fail.txt,
 // which the runner's next start logs, so that the PC learns it)
 static void fail(const char *what) {
-    printf("\n%s\n\nBack to %s in 5 seconds.\n", what, stub_is_ours() ? "this loader" : "the Homebrew Channel");
+    printf("\n%s\n\nBack to %s in 5 seconds.\n", what, stub_is_ours() ? "this loader" : wl_return_area_receivers() ? "the receiver" : "the Homebrew Channel");
     if (g_net_run && (g_card || (g_card = fatInitDefault()))) {
         FILE *f = fopen("sd:/ps2/loader-fail.txt", "wb");
         if (f) {
@@ -101,17 +102,18 @@ static void fail(const char *what) {
 #define NET_COPY_CRC "sd:/ps2/net_program.crc"
 
 static uint32_t g_crc_table[256];
-static uint32_t crc32_of(const uint8_t *p, uint32_t n) {
+static uint32_t crc32_more(uint32_t crc, const uint8_t *p, uint32_t n) {
     if (!g_crc_table[1])
         for (uint32_t i = 0; i < 256; ++i) {
             uint32_t c = i;
             for (int k = 0; k < 8; ++k) c = c & 1u ? 0xEDB88320u ^ (c >> 1) : c >> 1;
             g_crc_table[i] = c;
         }
-    uint32_t c = 0xFFFFFFFFu;
+    uint32_t c = ~crc;
     for (uint32_t i = 0; i < n; ++i) c = g_crc_table[(c ^ p[i]) & 255u] ^ (c >> 8);
-    return c ^ 0xFFFFFFFFu;
+    return ~c;
 }
+static uint32_t crc32_of(const uint8_t *p, uint32_t n) { return crc32_more(0, p, n); }
 
 // The copy on the card into `buf` when it is `n` bytes with CRC-32 `crc`; false otherwise
 static int net_copy_read(uint8_t *buf, uint32_t n, uint32_t crc) {
@@ -170,16 +172,105 @@ static int recv_all(s32 c, uint8_t *to, uint32_t n) {
     return 1;
 }
 
+// Whether a file's name stays below the folder it goes to: letters, digits and "._-/+ ", no part of it "", "." or ".."
+static int name_ok(const char *name) {
+    for (const char *part = name;; ++part) {
+        uint32_t n = 0, dots = 0;
+        for (; *part && *part != '/'; ++part, ++n) {
+            const char c = *part;
+            if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || strchr("._-+ ", c))) return 0;
+            dots += c == '.';
+        }
+        if (!n || (dots == n && n <= 2)) return 0;
+        if (!*part) return 1;
+    }
+}
+static int file_crc(const char *path, uint32_t size, uint32_t *crc) {
+    static uint8_t part[65536] __attribute__((aligned(32)));
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    uint32_t n = 0, sum = 0, r;
+    while ((r = (uint32_t)fread(part, 1, sizeof part, f)) != 0) {
+        sum = crc32_more(sum, part, r);
+        n += r;
+    }
+    fclose(f);
+    *crc = sum;
+    return n == size;
+}
+static void net_file(s32 c, const char *spec) {
+    static uint8_t part[65536] __attribute__((aligned(32)));
+    char path[256], beside[264], text[40];
+    char *after = NULL;
+    const unsigned long n = strtoul(spec, &after, 10);
+    const uint32_t crc = (uint32_t)strtoul(after, &after, 16);
+    if (*after == ' ') ++after;
+    if (!n || n > 256u << 20 || strlen(after) > 200 || !name_ok(after)) {
+        net_send(c, "FAIL name\n", 10, 0);
+        return;
+    }
+    if (!g_card) {
+        net_send(c, "FAIL card\n", 10, 0);
+        return;
+    }
+    snprintf(path, sizeof path, "sd:/ps2/%s", after);
+    snprintf(beside, sizeof beside, "%s.crc", path);
+    struct stat st;
+    FILE *f = fopen(beside, "rb");
+    if (f) {
+        const size_t got = fread(text, 1, sizeof text - 1, f);
+        fclose(f);
+        text[got] = '\0';
+        if (strtoul(text, NULL, 16) == crc && stat(path, &st) == 0 && (unsigned long)st.st_size == n) {
+            net_send(c, "HAVE\n", 5, 0);
+            return;
+        }
+    }
+    for (char *slash = strchr(path + 4, '/'); slash; slash = strchr(slash + 1, '/')) {
+        *slash = '\0';
+        mkdir(path, 0777);
+        *slash = '/';
+    }
+    remove(beside);
+    f = fopen(path, "wb");
+    if (!f) {
+        net_send(c, "FAIL open\n", 10, 0);
+        return;
+    }
+    net_send(c, "SEND\n", 5, 0);
+    printf("\n  %s: %lu KB", after, n >> 10);
+    int whole = 1, kept = 1;
+    for (unsigned long at = 0; whole && at < n;) {
+        const uint32_t step = n - at < sizeof part ? (uint32_t)(n - at) : (uint32_t)sizeof part;
+        whole = recv_all(c, part, step);
+        if (whole && kept) kept = fwrite(part, 1, step, f) == step;  // (a full card: the bytes still have to be taken)
+        at += step;
+    }
+    kept = fclose(f) == 0 && kept;
+    uint32_t found = 0;
+    if (!whole || !kept || !file_crc(path, (uint32_t)n, &found) || found != crc) {
+        remove(path);
+        net_send(c, "FAIL write\n", 11, 0);
+        return;
+    }
+    f = fopen(beside, "wb");
+    if (f) {
+        fprintf(f, "%08x\n", (unsigned)crc);
+        fclose(f);
+    }
+    net_send(c, "OK\n", 3, 0);
+}
+static char g_args[4096];
+static int g_args_n = -1;
 // What the PC may send after the program, before "GO" (or its close, as a PC that knows none of them does):
 // "LOADER <size> <crc>": this loader's own DOL for the return area ("HAVE" when the area holds it already, else
 // "SEND", the bytes, "OK"); "ARGS <size>": the program's arguments, each ended by a 0, in place of this loader's own
-// (a loader started by its stub has none but --program=). Both answered "OK"/"FAIL".
-static char g_args[4096];
-static int g_args_n = -1;
+// (a loader started by its stub has none but --program=). "FILE <size> <crc> <name>": a file for sd:/ps2/<name> (a save state,
+// a list of patches, a replay's buttons), kept with its CRC beside it: "HAVE" when it is that already. All answered "OK"/"FAIL".
 static void net_extras(s32 c) {
     volatile WlReturnArea *const a = wl_return_area();
     for (;;) {
-        char line[64];
+        char line[256];
         recv_line(c, line, sizeof line);
         if (!line[0] || strcmp(line, "GO") == 0) {
             if (line[0]) net_send(c, "OK\n", 3, 0);
@@ -191,6 +282,10 @@ static void net_extras(s32 c) {
             const uint32_t crc = (uint32_t)strtoul(after, NULL, 16);
             if (n < sizeof(DolHeader) || n > WL_RETURN_DOL_ROOM) {
                 net_send(c, "FAIL size\n", 10, 0);
+                continue;
+            }
+            if (wl_return_area_receivers()) {  // (the receiver started this loader: every way out goes back to it)
+                net_send(c, "HAVE\n", 5, 0);
                 continue;
             }
             if (wl_return_area_valid() && a->dol_size == n && a->dol_crc == crc) {
@@ -210,6 +305,8 @@ static void net_extras(s32 c) {
             DCFlushRange((void *)WL_RETURN_AT, WL_RETURN_BYTES);
             printf("\n  This loader kept for the way back (%lu KB)", n >> 10);
             net_send(c, "OK\n", 3, 0);
+        } else if (strncmp(line, "FILE ", 5) == 0) {
+            net_file(c, line + 5);
         } else if (strncmp(line, "ARGS ", 5) == 0) {
             const unsigned long n = strtoul(line + 5, NULL, 10);
             if (n >= sizeof g_args || !recv_all(c, (uint8_t *)g_args, (uint32_t)n)) {
@@ -337,7 +434,7 @@ static int put_args(const DolHeader *h, uint8_t *copy, uint32_t line_at, uint32_
 static void return_install(int port) {
     volatile WlReturnArea *const a = wl_return_area();
     if (!wl_return_area_valid()) {
-        printf("\n  (no loader kept: an exit goes back to the Homebrew Channel)");
+        printf(wl_return_area_receivers() ? "\n  An exit or a crash goes back to the receiver" : "\n  (no loader kept: an exit goes back to the Homebrew Channel)");
         return;
     }
     const uint32_t ret_n = (uint32_t)(ps2wii_ret_end - ps2wii_ret), go_n = (uint32_t)(ps2wii_go_end - ps2wii_go);

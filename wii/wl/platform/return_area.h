@@ -29,6 +29,19 @@ typedef struct {
 } WlReturnArea;
 
 static inline volatile WlReturnArea *wl_return_area(void) { return (volatile WlReturnArea *)(uintptr_t)WL_RETURN_AT; }
+// xi-on-anything's receiver (wii/receiver) keeps itself in the same place under a magic of its own ('XIRT'): a program it started,
+// or a loader it started, leaves the area and its stub alone, and every way out comes back to it.
+#define WL_RETURN_MAGIC_RECEIVER 0x58495254u
+static inline int wl_return_area_held(void) {
+    const volatile WlReturnArea *a = wl_return_area();
+    return (a->magic == WL_RETURN_MAGIC || a->magic == WL_RETURN_MAGIC_RECEIVER) && a->dol_size >= 0x100u && a->dol_size <= WL_RETURN_DOL_ROOM;
+}
+// Whether the stub at 0x80001800 is the receiver's too, so that an exit does go to it
+static inline int wl_return_area_receivers(void) {
+    const volatile uint32_t *const stub = (const volatile uint32_t *)(uintptr_t)WL_RETURN_STUB;
+    return wl_return_area_held() && wl_return_area()->magic == WL_RETURN_MAGIC_RECEIVER && stub[1] == 0x53545542u && stub[2] == 0x48415858u &&
+           stub[3] == WL_RETURN_MAGIC_RECEIVER;
+}
 static inline int wl_return_area_valid(void) {
     const volatile WlReturnArea *a = wl_return_area();
     return a->magic == WL_RETURN_MAGIC && a->dol_size >= 0x100u && a->dol_size <= WL_RETURN_DOL_ROOM;

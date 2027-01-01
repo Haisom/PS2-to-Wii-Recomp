@@ -265,3 +265,44 @@ foreach(_title IN LISTS _titles)
     get_filename_component(_title ${_title} DIRECTORY)
     add_subdirectory(games/${_title})
 endforeach()
+
+# The receiver: xi-on-anything's, as it is there (receiver/README.md says from where). An app of the card's that takes one
+# program after another from wiiload, from the PC it was paired with. What runs here it gets the loader of (tools/wii_net_run.py).
+if(WL_PLATFORM STREQUAL "wii")
+    enable_language(ASM)
+    set(_rx ${CMAKE_CURRENT_SOURCE_DIR}/receiver)
+    add_executable(xi-receiver ${_rx}/loader/loader.c ${_rx}/loader/go.S ${_rx}/loader/return_stub.S ${_rx}/exit_wii.c ${_rx}/loader/wiiload.c
+        ${_rx}/loader/receiver.c ${_rx}/loader/peer.c ${_rx}/launcher/launcher_core.c wl/platform/wii/sd_cache_split.c)
+    add_executable(xi-return-test ${_rx}/tests/wii_return.c)
+    foreach(_t xi-receiver xi-return-test)
+        set_target_properties(${_t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}" C_STANDARD 17 C_EXTENSIONS ON)
+        target_include_directories(${_t} PRIVATE ${_rx} ${DEVKITPRO}/portlibs/ppc/include)
+        # (its own build's flags, tools/build_wii.py there)
+        target_compile_options(${_t} PRIVATE -Os -ffunction-sections -fdata-sections -fno-strict-aliasing)
+        target_compile_definitions(${_t} PRIVATE FFXI_WII XI_WII_TRANSLATION WL_HITCLOCK_NONE)
+        ogc_create_dol(${_t})
+    endforeach()
+    target_compile_definitions(xi-receiver PRIVATE XI_RECEIVER=1)
+    target_link_options(xi-receiver PRIVATE "LINKER:--gc-sections" "LINKER:--wrap=dvmDiscCacheCreate")
+    target_link_libraries(xi-receiver PRIVATE ${DEVKITPRO}/portlibs/ppc/lib/libz.a fat ogc m)
+    target_link_libraries(xi-return-test PRIVATE ogc m)
+    # (the same with itself inside, to start it once through the Homebrew Channel on a card without it)
+    get_target_property(_rx_sources xi-receiver SOURCES)
+    add_executable(xi-receiver-start ${_rx_sources} ${_rx}/loader/image.S)
+    set_target_properties(xi-receiver-start PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}" C_STANDARD 17 C_EXTENSIONS ON)
+    foreach(_p INCLUDE_DIRECTORIES COMPILE_OPTIONS COMPILE_DEFINITIONS LINK_OPTIONS LINK_LIBRARIES)
+        get_target_property(_v xi-receiver ${_p})
+        set_target_properties(xi-receiver-start PROPERTIES ${_p} "${_v}")
+    endforeach()
+    set_source_files_properties(${_rx}/loader/image.S PROPERTIES OBJECT_DEPENDS "${CMAKE_BINARY_DIR}/xi-receiver.dol"
+        COMPILE_DEFINITIONS "XI_RECEIVER_IMAGE=\"${CMAKE_BINARY_DIR}/xi-receiver.dol\"")
+    add_dependencies(xi-receiver-start xi-receiver)
+    ogc_create_dol(xi-receiver-start)
+    add_custom_command(OUTPUT "${CMAKE_BINARY_DIR}/XI-Wiiload-Receiver.zip"
+        COMMAND ${CMAKE_COMMAND} -E make_directory receiver-sd/apps/xi-receiver
+        COMMAND ${CMAKE_COMMAND} -E copy xi-receiver.dol receiver-sd/apps/xi-receiver/boot.dol
+        COMMAND ${CMAKE_COMMAND} -E copy ${_rx}/loader/meta.xml receiver-sd/apps/xi-receiver/meta.xml
+        COMMAND ${CMAKE_COMMAND} -E chdir receiver-sd ${CMAKE_COMMAND} -E tar cf "${CMAKE_BINARY_DIR}/XI-Wiiload-Receiver.zip" --format=zip apps
+        WORKING_DIRECTORY "${CMAKE_BINARY_DIR}" DEPENDS xi-receiver ${_rx}/loader/meta.xml VERBATIM)
+    add_custom_target(receiver_app DEPENDS "${CMAKE_BINARY_DIR}/XI-Wiiload-Receiver.zip" xi-receiver-start xi-return-test)
+endif()

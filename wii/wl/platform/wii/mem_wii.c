@@ -79,7 +79,7 @@ static void mem2_bounds(void) {
     g.ios = (WlIosLowMem){w[0], w[1], w[2], w[3], w[4], w[6], w[7], w[8], w[10]};
     uint32_t hi = (uint32_t)(uintptr_t)SYS_GetArena2Hi();
     // (a loader kept for the way back, wl/platform/return_area.h: out of the arena while it is there)
-    if (wl_return_area_valid() && hi > WL_RETURN_AT) {
+    if (wl_return_area_held() && hi > WL_RETURN_AT) {
         hi = WL_RETURN_AT;
         SYS_SetArena2Hi((void *)(uintptr_t)hi);
         WL_LOG_I("MEM", "MEM2: the arena ends at %08x, below the loader kept for the way back", (unsigned)hi);

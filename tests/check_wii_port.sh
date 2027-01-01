@@ -58,6 +58,19 @@ done
 # libfat's cache of the SD card must have its wrapper around it (wii/wl/platform/wii/sd_cache_split.c).
 map=$(find "$scratch/wii" -name 'ps2wii*.map' ! -name '*loader*' | head -1)
 grep -q '__wrap_dvmDiscCacheCreate' "$map" && grep -q 'libfat.a(dvm_cache' "$map" || { echo "The SD card's cache has no wrapper"; exit 1; }
+# The receiver of wii/receiver, its own test, and whether it would take this loader (a Wiiload upload it refuses never starts).
+cmake --build "$scratch/wii" --target receiver_app >>"$log" 2>&1 || { grep -E 'error|undefined|FAILED' "$log" | tail -n 20; exit 1; }
+# Its test unpacks an upload and so needs this machine's zlib; the question about the loader needs only the header.
+receiver=(-std=gnu11 -O1 -w -ffunction-sections -Wl,--gc-sections -I wii/receiver wii/receiver/loader/{peer,wiiload}.c wii/receiver/launcher/launcher_core.c)
+mkdir "$scratch/zlib" && cp "$DEVKITPRO"/portlibs/ppc/include/{zlib,zconf}.h "$scratch/zlib"
+${CC_FOR_BUILD:-cc} "${receiver[@]}" -I "$scratch/zlib" tests/wii/receiver_takes.c -o "$scratch/receiver_takes"
+"$scratch/receiver_takes" "$scratch/wii/ps2wii_loader.dol"
+if echo '#include <zlib.h>' | ${CC_FOR_BUILD:-cc} -E - >/dev/null 2>&1; then
+    ${CC_FOR_BUILD:-cc} "${receiver[@]}" wii/receiver/tests/wii_receiver_test.c -lz -o "$scratch/receiver_test"
+    (cd "$scratch" && ./receiver_test)
+else
+    echo "No zlib on this machine: the receiver's own test was left out"
+fi
 # The paired singles of wii/gs/vu_bend.hpp: compiled here, and run where there is a Dolphin (tests/wii/vu_bend.cpp). KEEP_BEND: where to put it.
 "$DEVKITPRO/devkitPPC/bin/powerpc-eabi-g++" -mrvl -mcpu=750 -meabi -mhard-float -D__wii__ -DGEKKO -DPS2_VU_MEM_NATIVE=1 -DPS2_VU_DOUBLE=1 -std=gnu++20 \
     -O2 -ffp-contract=fast -ffunction-sections -Wl,--gc-sections -I wii -I "$native/runtime/src" -I "$native/runtime/include" \

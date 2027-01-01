@@ -38,6 +38,7 @@ extern "C" {
 #include "host/disc/wl_ps2_disc.h"
 #include "host/launcher.h"
 #include "host/pad_map.h"
+#include "host/pad_script.hpp"
 #include "host/runner_text.h"
 #include "host/runner_wii.h"
 
@@ -94,6 +95,10 @@ struct Runner {
     std::uint64_t run_frames = 0;
     std::string state_path;  // --load-state
     std::uint32_t report_every = 300;
+    // --record-pads <name>: port 1's pad from the run's start into that file of the title's folder (host/pad_script.hpp).
+    // --frame-times: what each vblank took of the console's time, a line a vblank, in frames.txt there
+    std::string record_pads;
+    bool frame_times = false;
     bool census = false;  // --census: the heap's state with every report line
     bool sound = false;   // --sound: the sound chip's output to the Wii's audio
     // --profile <first vblank>:<vblanks>[:<hz>[:<callers>]]: the sampling profiler over those vblanks, its samples
@@ -282,6 +287,17 @@ bool parse_options(int argc, char **argv) {
             }
             WL_LOG_I(kTag, "--patches %s: %u", path.c_str(), static_cast<unsigned>(ps2::g_options.patches.size()));
         }
+        else if (a == "--pads" && more) {
+            const std::string path = title_path(argv[++i]);
+            std::string why;
+            if (!ps2wii::load_pads(path, ps2::g_options, why)) {
+                WL_LOG_E(kTag, "--pads %s: %s", path.c_str(), why.c_str());
+                return false;
+            }
+        }
+        else if (a == "--record-pads" && more) g_run.record_pads = title_path(argv[++i]);
+        else if (a == "--frame-times") g_run.frame_times = true;
+        else if (a == "--clock" && more) ps2::g_options.rtc_epoch = std::strtoull(argv[++i], nullptr, 10);  // (the PS2's, in seconds since 1970)
         else if (a == "--memcard" && more) ps2::g_options.memcard_path = title_path(argv[++i]);
         else if (a == "--stack-kb" && more) g_run.stack_kb = static_cast<std::uint32_t>(std::strtoul(argv[++i], nullptr, 10));
         else if (a == "--iop-delay-floor" && more) ps2::g_options.iop_delay_floor = static_cast<std::uint32_t>(std::strtoul(argv[++i], nullptr, 10));
@@ -627,9 +643,38 @@ void shot_step(std::uint32_t n) {
     WL_LOG_I(kTag, "shot %s (%ux%u)", path.c_str(), static_cast<unsigned>(w), static_cast<unsigned>(h));
 }
 
+// What a run kept of itself (--record-pads, --frame-times), written once it has stopped
+ps2wii::PadRecorder g_pad_record;
+std::vector<std::uint32_t> g_frame_us;
+void write_records() {
+    if (!g_run.record_pads.empty()) {
+        const bool written = g_pad_record.write(g_run.record_pads);
+        WL_LOG_I(kTag, "--record-pads %s: %u changes%s", g_run.record_pads.c_str(), static_cast<unsigned>(g_pad_record.rows()), written ? "" : ", not written");
+        if (written) g_outputs.emplace_back(g_run.record_pads, g_run.record_pads.substr(g_run.record_pads.rfind('/') + 1));
+    }
+    if (g_run.frame_times) {
+        const std::string path = std::string(kTitleDir) + "/frames.txt";
+        std::FILE *const f = std::fopen(path.c_str(), "w");
+        if (f) {
+            std::fprintf(f, "frames 1 from %llu\n", static_cast<unsigned long long>(ps2::frame_count() - g_frame_us.size()));
+            for (const std::uint32_t us : g_frame_us) std::fprintf(f, "%u\n", static_cast<unsigned>(us));
+            if (std::fclose(f) == 0) {
+                g_outputs.emplace_back(path, "frames.txt");
+                WL_LOG_I(kTag, "--frame-times: %u vblanks written", static_cast<unsigned>(g_frame_us.size()));
+            }
+        }
+    }
+}
+
 void on_vblank() {
     const std::uint32_t n = g_vblanks.load(std::memory_order_relaxed) + 1;
     g_vblanks.store(n, std::memory_order_relaxed);
+    if (g_run.frame_times) {
+        static std::uint64_t before = 0;
+        const std::uint64_t now = wl_platform_time_us();
+        if (before) g_frame_us.push_back(static_cast<std::uint32_t>(now - before));
+        before = now;
+    }
     // a line every --report-every vblanks: how far and how fast (the guest's vblanks per second of the console's clock)
     static std::uint64_t mark_ms = 0;
     static std::uint32_t mark_vblank = 0;
@@ -861,6 +906,10 @@ void on_vblank() {
         wl_ps2_pad_map(&raw, port, &pad);
         if (pad.home) {
             WL_LOG_I(kTag, "HOME: leaving at vblank %u", static_cast<unsigned>(n));
+            if (!g_run.record_pads.empty() || g_run.frame_times) {  // (by the run's own end, which writes them)
+                ps2::halt("HOME");
+                return;
+            }
             wl_platform_exit(WL_EXIT_LOADER);
         }
         if (port == 1) {
@@ -870,6 +919,14 @@ void on_vblank() {
             if (!connected) continue;
         } else if (scripted) {
             continue;  // (the play script's presses hold port 0)
+        }
+        if (port == 0 && !g_run.record_pads.empty()) {
+            // (what is set now the game gets at the next frame)
+            ps2wii::PadRow row;
+            row.frame = ps2::frame_count() + 1;
+            row.buttons = pad.buttons;
+            std::copy(pad.axes, pad.axes + 4, row.axes);
+            g_pad_record.frame(row);
         }
         ps2::set_pad_buttons(pad.buttons, static_cast<int>(port));
         for (int a = 0; a < 4; ++a) ps2::set_pad_axis(a, pad.axes[a], static_cast<int>(port));
@@ -995,7 +1052,7 @@ int main(int argc, char **argv) {
 #if defined(__wii__)
     // A loader kept for the way back (wl/platform/return_area.h) out of MEM2's arena before anything carves from its top:
     // the Bluetooth stack's buffers were carved over it, and the exit's jump to the loader's stub ran into them
-    if (wl_return_area_valid() && reinterpret_cast<std::uintptr_t>(SYS_GetArena2Hi()) > WL_RETURN_AT)
+    if (wl_return_area_held() && reinterpret_cast<std::uintptr_t>(SYS_GetArena2Hi()) > WL_RETURN_AT)
         SYS_SetArena2Hi(reinterpret_cast<void *>(static_cast<std::uintptr_t>(WL_RETURN_AT)));
     ps2wii_guest_mem_place();  // before anything else touches MEM2
 #if defined(PS2WII_RAM_PAGES)
@@ -1111,9 +1168,9 @@ int main(int argc, char **argv) {
         const auto *const stub = reinterpret_cast<const volatile std::uint32_t *>(static_cast<std::uintptr_t>(WL_RETURN_STUB));
         const bool signed_stub = stub[1] == 0x53545542u && stub[2] == 0x48415858u;
         WL_LOG_I(kTag, "way back: the stub at 0x80001800 is %s (%08x %08x %08x %08x); the return area %s (magic %08x, %u bytes, CRC %08x, entry %08x); MEM2's arena ends at %08x",
-                 !signed_stub ? "none" : stub[3] == WL_RETURN_MAGIC ? "the loader's" : "another loader's (the Homebrew Channel's)",
+                 !signed_stub ? "none" : stub[3] == WL_RETURN_MAGIC ? "the loader's" : stub[3] == WL_RETURN_MAGIC_RECEIVER ? "the receiver's" : "another loader's (the Homebrew Channel's)",
                  static_cast<unsigned>(stub[0]), static_cast<unsigned>(stub[4]), static_cast<unsigned>(stub[5]), static_cast<unsigned>(stub[24]),
-                 wl_return_area_valid() ? "holds a loader" : "is empty", static_cast<unsigned>(area->magic), static_cast<unsigned>(area->dol_size),
+                 wl_return_area_held() ? "holds a loader" : "is empty", static_cast<unsigned>(area->magic), static_cast<unsigned>(area->dol_size),
                  static_cast<unsigned>(area->dol_crc), static_cast<unsigned>(reinterpret_cast<const volatile std::uint32_t *>(static_cast<std::uintptr_t>(WL_RETURN_DOL_AT))[56]),
                  static_cast<unsigned>(reinterpret_cast<std::uintptr_t>(SYS_GetArena2Hi())));
     }
@@ -1252,6 +1309,7 @@ int main(int argc, char **argv) {
         WL_LOG_I(kTag, "the state is loaded: frame %llu", static_cast<unsigned long long>(ps2::frame_count()));
     }
     if (g_run.run_frames) ps2::g_options.max_frames = ps2::frame_count() + g_run.run_frames;
+    if (g_run.frame_times) g_frame_us.reserve(g_run.run_frames ? g_run.run_frames : 36000);
     if (g_run.sound) {
         const WlResult started = wl_platform_audio_start(48000, 256, sound_fill, nullptr);
         if (started == WL_OK) WL_LOG_I(kTag, "sound: on (48000 Hz, a ring of %u frames)", static_cast<unsigned>(kSoundFrames));
@@ -1308,6 +1366,7 @@ int main(int argc, char **argv) {
                                        : "the game asked to run another program (" + (exec.path.empty() ? std::string("ExecPS2") : exec.path) + "), which this port does not run";
         fail(what.c_str());
     }
+    write_records();
 #if defined(__wii__)
     // the card's log written and closed first (the exit's own close came too late on network runs: their logs on the card
     // stopped short), then the run's files over the network, then the stream ended while the network is still up

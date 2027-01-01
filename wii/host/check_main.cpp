@@ -9,6 +9,7 @@
 // PS2_DUMP=<file> (the runtime's own) writes the memories when the run ends.
 // PS2_PC_SAMPLES=<file> (Linux) writes where the program was at every millisecond of its processor time, as distances from
 // main: tools/explore.py finds the busy units of a translation with it.
+#include "host/pad_script.hpp"
 #include "ps2/phase.hpp"
 #include "host/platform_start.hpp"
 #include "host/title.hpp"
@@ -119,6 +120,14 @@ int main(int argc, char **argv) {
         }
         else if (a == "--misses") ps2::g_options.misses_path = next();  // (the addresses without a translation: wii/tools/explore.py)
         else if (a == "--load-state") load_path = next();
+        else if (a == "--pads") {  // (host/pad_script.hpp)
+            const char *const list = next();
+            std::string why;
+            if (!ps2wii::load_pads(list, ps2::g_options, why)) {
+                std::fprintf(stderr, "ps2check: --pads %s: %s\n", list, why.c_str());
+                return 2;
+            }
+        }
         else if (a == "--trace-syscalls") ps2::g_options.trace_syscalls = true;
         else if (a == "--trace-iop-hle") ps2::g_options.trace_iop_hle = true;
         else if (a == "--pal") ps2::g_options.pal = true;

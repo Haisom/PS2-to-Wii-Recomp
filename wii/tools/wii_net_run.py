@@ -12,7 +12,12 @@ The loader is also sent its own DOL and the run's arguments (push_extras): it ke
 program's exit, a crash or the watchdog starts it again, waiting on its port, and the next run goes straight to it,
 with no wiiload and no Homebrew Channel, whose network start can fail for good (wii/README.md). Every connection is
 made from this side, so WSL2's NAT is no obstacle.
-The disc stays on the card (sd:/ps2/<title>/).
+The disc stays on the card (sd:/ps2/<title>/). --file <local>[:<name>] brings smaller files there before the run, a save state
+or a list of patches, as sd:/ps2/<name>: what the card has already (by its checksum) is not sent again.
+
+With the receiver on the card (wii/receiver, xi-on-anything's) the same goes on for as many runs as wanted: it takes the
+loader where the Homebrew Channel would, on the same port, and every run's end, a crash too, comes back to it. --wait-receiver
+only waits until it is there. tools/replay.py plays whole suites this way.
 
   wii/tools/wii_net_run.py --wii 192.168.1.50 --name fight -- --run 6300 --census --press 400:start ...
   wii/tools/wii_net_run.py --wii 192.168.1.50 --runs card.txt --title tekken5 --out ~/wii-runs
@@ -36,6 +41,7 @@ import subprocess
 import sys
 import time
 import zlib
+from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
@@ -170,12 +176,60 @@ def wait_port(host, port, seconds):
     return False
 
 
-def push_extras(sock, loader, run_args, log):
+def wait_receiver(host, seconds):
+    """How many programs the receiver on the card (wii/receiver) has started, once it waits there and is paired with this PC, or None."""
+    end = time.time() + seconds
+    while True:
+        try:
+            with socket.create_connection((host, HBC_PORT), timeout=3) as sock:
+                sock.sendall(b"XI-RECEIVER-INFO")
+                line = bytearray()
+                while len(line) < 64 and not line.endswith(b"\n"):
+                    part = sock.recv(64 - len(line))
+                    if not part:
+                        break
+                    line += part
+            m = re.fullmatch(rb"XI-READY (\d+) 1\n", bytes(line))
+            if m:
+                return int(m[1])
+        except OSError:
+            pass
+        if time.time() >= end:
+            return None
+        time.sleep(1)
+
+
+def push_file(sock, name, path, log):
+    """A file for the card, sd:/ps2/<name>; what the loader answered when it did not take it, or None."""
+    with open(path, "rb") as f:
+        data = f.read()
+    crc = zlib.crc32(data) & 0xFFFFFFFF
+    t0 = time.time()
+    sock.sendall(b"FILE %d %08x %s\n" % (len(data), crc, name.encode()))
+    answer = sock.recv(64)
+    if answer.startswith(b"HAVE"):
+        return None
+    if answer.startswith(b"SEND"):
+        sock.sendall(data)
+        answer = sock.recv(64)
+        if answer.startswith(b"OK"):
+            log("%s sent: %d KB in %.1f s" % (name, len(data) >> 10, time.time() - t0))
+            return None
+    return answer.decode("ascii", "replace").strip() or "nothing"
+
+
+def push_extras(sock, loader, run_args, log, files=()):
     """After the program, what a loader with a way back takes (wii/loader, wl/platform/return_area.h): its own DOL
     ("LOADER <size> <crc>"), kept in MEM2 for the way back, the run's arguments ("ARGS <size>", each ended by a 0) and
-    "GO". A loader that knows none of them has closed the connection: nothing more is sent, nothing fails."""
+    "GO". A loader that knows none of them has closed the connection: nothing more is sent, nothing fails. But a run that needs
+    `files` ((name, path) ...) on the card is none without them."""
     try:
-        data = open(loader, "rb").read()
+        for name, path in files:
+            why = push_file(sock, name, path, log)
+            if why is not None:
+                log("the card did not take %s: %s" % (name, why))
+                return False
+        data = Path(loader).read_bytes()
         crc = zlib.crc32(data) & 0xFFFFFFFF
         sock.sendall(b"LOADER %d %08x\n" % (len(data), crc))
         answer = sock.recv(64)
@@ -195,12 +249,12 @@ def push_extras(sock, loader, run_args, log):
         return True
     except OSError as e:
         log("the loader's extras did not get through (%s): an older loader" % e)
-        return False
+        return not files
 
 
-def push_program(host, port, program, seconds, log, loader=None, run_args=None):
+def push_program(host, port, program, seconds, log, loader=None, run_args=None, files=()):
     """The program to the loader: "PROGRAM <size>\\n" and its bytes, then push_extras; True when it said OK."""
-    data = open(program, "rb").read()
+    data = Path(program).read_bytes()
     end = time.time() + seconds
     sock = None
     while sock is None and time.time() < end:
@@ -219,16 +273,14 @@ def push_program(host, port, program, seconds, log, loader=None, run_args=None):
         answer = sock.recv(64)
         if answer.startswith(b"HAVE"):
             log("the card has this program (%d KB, CRC %08x)" % (len(data) >> 10, crc))
-            if loader:
-                push_extras(sock, loader, run_args or [], log)
-            return True
+            return push_extras(sock, loader, run_args or [], log, files) or not files if loader else True
         if not answer.startswith(b"SEND"):
             log("the loader said %r" % answer)
             return False
         sock.sendall(data)
         answer = sock.recv(64)
-        if answer.startswith(b"OK") and loader:
-            push_extras(sock, loader, run_args or [], log)
+        if answer.startswith(b"OK") and loader and not push_extras(sock, loader, run_args or [], log, files) and files:
+            return False
     except OSError as e:
         log("the program's bytes did not get through: %s" % e)
         return False
@@ -248,7 +300,7 @@ def sock_send(sock, data):
         pass
 
 
-def run_one(args, name, options, log):
+def run_one(args, name, options, log, files=()):
     out_dir = os.path.join(args.out, name)
     files_dir = os.path.join(out_dir, "files")
     os.makedirs(files_dir, exist_ok=True)
@@ -274,7 +326,7 @@ def run_one(args, name, options, log):
         if load.returncode != 0:
             result["reason"] = "wiiload failed: " + (load.stderr or load.stdout).strip()[:300]
             return finish()
-    if not push_program(args.wii, args.program_port, args.program, args.connect_timeout, log, args.loader, argv[1:]):
+    if not push_program(args.wii, args.program_port, args.program, args.connect_timeout, log, args.loader, argv[1:], files):
         result["reason"] = "the program did not reach the loader"
         return finish()
 
@@ -390,6 +442,15 @@ def run_one(args, name, options, log):
     return finish()
 
 
+def card_files(specs, title):
+    """--file's LOCAL[:NAME] as (name below sd:/ps2, path)."""
+    found = []
+    for spec in specs:
+        path, colon, name = spec.partition(":")
+        found.append((name if colon else "%s/%s" % (title or "title", os.path.basename(path)), path))
+    return found
+
+
 def parse_runs(path):
     runs = []
     with open(path) as f:
@@ -421,15 +482,22 @@ def main(argv=None):
     ap.add_argument("--back-timeout", type=float, default=120.0, help="seconds for the Homebrew Channel to be back")
     ap.add_argument("--echo", action="store_true", help="print the whole log as it comes")
     ap.add_argument("--echo-pattern", default=r"vblank \d+ \(frame|crash|terminate|\[E\]|previous run", help="print lines that match")
+    ap.add_argument("--file", action="append", default=[], metavar="LOCAL[:NAME]", help="a file for the card, sd:/ps2/<NAME> (<title>/<its name>)")
+    ap.add_argument("--wait-receiver", action="store_true", help="only wait for the receiver, --back-timeout seconds at most")
     ap.add_argument("options", nargs="*", help="a single run's options (after --)")
     args = ap.parse_args(argv)
     suffix = "_" + args.title if args.title else ""
     args.loader = args.loader or os.path.join(BUILD, "ps2wii_loader%s.dol" % suffix)
     args.program = args.program or os.path.join(BUILD, "ps2wii%s.dol" % suffix)
+    if args.wait_receiver:
+        count = wait_receiver(args.wii, args.back_timeout)
+        print("no receiver paired with this PC answers at %s" % args.wii if count is None else "the receiver waits at %s, after %d runs" % (args.wii, count))
+        return 2 if count is None else 0
     if bool(args.name) == bool(args.runs):
         ap.error("give --name (and the options after --) or --runs")
     runs = parse_runs(args.runs) if args.runs else [(args.name, args.options)]
-    for path in (args.loader, args.program):
+    files = card_files(args.file, args.title)
+    for path in (args.loader, args.program, *(path for _, path in files)):
         if not os.path.exists(path):
             sys.exit("%s does not exist" % path)
     os.makedirs(args.out, exist_ok=True)
@@ -443,7 +511,7 @@ def main(argv=None):
             log("neither the loader (%d) nor the Homebrew Channel (%d) answers at %s: stopping"
                 % (args.program_port, HBC_PORT, args.wii))
             return 2
-        res = run_one(args, name, options, log)
+        res = run_one(args, name, options, log, files)
         log("%s: %s in %.0f s, %d lines, %d files%s" % (name, res["status"], res["seconds"], res["lines"],
                                                          len(res["files"]),
                                                          (" (" + res["reason"] + ")") if res["reason"] else ""))
