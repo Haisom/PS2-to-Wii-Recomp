@@ -20,7 +20,8 @@ what the runner's --patches takes.
 
 It ends when a run needs nothing new, or after --rounds, and then tunes the translation for the Wii (--no-tune leaves it out):
 
-  * The units the runs were busiest in go to generated/hot_units.txt. The Wii's build makes those for speed, the others small.
+  * The units the runs were busiest in go to generated/hot_units.txt. The Wii's build makes those for speed and puts them in MEM1.
+    Units that ran less (warm_units.txt) are made for speed too and lie in MEM2. The others are made small.
   * The I/O processor's blocks the runs went through (iop.txt) become C++, with --iopblocks (tools/iopblocks). Others are interpreted.
   * Status flags of the vector sums are worked out only where the game's main code reads them (eerecomp --vu0-flags-readers),
     which a fast form of those sums needs. Only when no recorded VU0 program reads flags.
@@ -122,14 +123,14 @@ def patch(a, work):
     a.toggles = ['--toggles', toggles] if toggles.exists() else []
 
 
-def translate(a, work, log, hot=(), flags_by_readers=False, iop=False):
+def translate(a, work, log, hot=(), flags_by_readers=False, iop=False, warm=()):
     generated = work / 'generated'
-    listed = generated / 'hot_units.txt'
+    lists = {generated / 'hot_units.txt': hot, generated / 'warm_units.txt': warm}
     tuned = []
     if flags_by_readers:
         tuned.append('--vu0-flags-readers')
     if hot:
-        (work / 'held.txt').write_text(''.join(u + '\n' for u in hot))
+        (work / 'held.txt').write_text(''.join(u + '\n' for u in (*hot, *warm)))
         tuned += ['--held-units', work / 'held.txt']
     call([a.eerecomp, a.program, '--entries', work / 'entries.txt', '--overlays', work / 'overlays', *a.toggles, *tuned, '--out', generated], log)
     call([a.vurecomp, work / 'vu1', generated, '--vu0-dir', work / 'vu0', '--vu1-unseen', work / 'vu1_unseen', *([] if a.exact else ['--fast'])], log)
@@ -140,10 +141,11 @@ def translate(a, work, log, hot=(), flags_by_readers=False, iop=False):
             call([a.iopblocks, work / 'iop.txt', '--out', generated], log)
         except SystemExit:  # (none of them could be translated)
             (generated / 'iop_blocks.cpp').unlink(missing_ok=True)
-    if hot:
-        listed.write_text(''.join(u + '\n' for u in hot))
-    else:
-        listed.unlink(missing_ok=True)
+    for listed, units in lists.items():
+        if units:
+            listed.write_text(''.join(u + '\n' for u in units))
+        else:
+            listed.unlink(missing_ok=True)
 
 
 def reads_flags(program):
@@ -187,7 +189,8 @@ def busiest(counts, percent):
 
 
 def busy_units(a, work, runner):
-    """The busy units of all runs on this folder so far, this last one's among them."""
+    """The busy units of all runs on this folder so far, this last one's among them: those that hold a.busy percent of the samples,
+    and those that hold nearly all of the rest."""
     kept, counts = work / 'busy.txt', collections.Counter()
     if kept.exists():
         for line in kept.read_text().splitlines():
@@ -201,7 +204,8 @@ def busy_units(a, work, runner):
     there = {f.stem for f in (work / 'generated').glob('*.cpp')}
     counts = collections.Counter({u: n for u, n in counts.items() if u in there})
     kept.write_text(''.join(f'{n} {u}\n' for u, n in counts.most_common()))
-    return busiest(counts, a.busy)
+    hot = busiest(counts, a.busy)
+    return hot, [u for u in busiest(counts, 99.5) if u not in hot]
 
 
 def same_run(one, other):
@@ -215,7 +219,7 @@ def same_run(one, other):
 
 def tune(a, work, runner, log):
     """The translation made for the Wii's speed, if the run is the same with it. Prints what was done."""
-    hot = busy_units(a, work, runner)
+    hot, warm = busy_units(a, work, runner)
     readers = [p.name for p in sorted((work / 'vu0').glob('*.bin')) if reads_flags(p.read_bytes())]
     ways = [(hot, True)] if not readers else []
     ways += [(hot, False)] if hot else []
@@ -224,7 +228,7 @@ def tune(a, work, runner, log):
     (work / 'last').rename(before)
     try:
         for units, flags in ways:
-            translate(a, work, log, units, flags, iop=True)
+            translate(a, work, log, units, flags, iop=True, warm=warm)
             ended, new, captured = run(a, work, build(a, work, log))
             shutil.rmtree(after, ignore_errors=True)
             (work / 'last').rename(after)

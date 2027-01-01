@@ -574,10 +574,15 @@ void load_context(Cpu &c, const ThreadContext &t) {
     c.fcr31 = t.fcr31;
 }
 
-std::uint64_t now() { return g_base + static_cast<std::uint64_t>((g_given - g_cpu.budget) * 100 / g_ee_speed); }
+std::uint64_t now() {
+    // (at the console's own speed there is nothing to divide: a division of 64 bits is a hundred instructions on a 32-bit host,
+    // and the time is asked for at every read through an uncached mirror)
+    const std::int64_t spent = g_given - g_cpu.budget;
+    return g_base + static_cast<std::uint64_t>(g_ee_speed == 100 ? spent : spent * 100 / g_ee_speed);
+}
 std::int64_t slice_used() { return g_given - g_cpu.budget; }
 std::uint64_t slice_number() { return g_slices; }
-std::uint64_t now_at(std::int64_t used) { return g_base + static_cast<std::uint64_t>(used * 100 / g_ee_speed); }
+std::uint64_t now_at(std::int64_t used) { return g_base + static_cast<std::uint64_t>(g_ee_speed == 100 ? used : used * 100 / g_ee_speed); }
 
 std::uint64_t rtc_seconds() {
     if (g_options.rtc_epoch) return g_options.rtc_epoch + now() / kEeClock;
@@ -591,7 +596,7 @@ void set_budget(Cpu &c, std::int64_t cycles) {
     g_ee_executed += static_cast<std::uint64_t>(g_given - c.budget);
     ++g_slices;
     g_base = now();
-    g_given = cycles * g_ee_speed / 100;
+    g_given = g_ee_speed == 100 ? cycles : cycles * g_ee_speed / 100;
     c.budget = static_cast<std::int32_t>(g_given);
 }
 
