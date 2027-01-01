@@ -54,6 +54,7 @@ void set_unseen_buffers(std::uint32_t first, std::uint32_t last, std::uint32_t a
 void strip_send(const std::uint32_t *words, const std::uint8_t *cut, std::uint32_t count);
 StripWriter *strip_begin(std::uint32_t count);
 void strip_end();
+void strip_end_runs(const std::uint32_t *end, std::uint32_t runs, std::uint32_t vertices);
 void image_begin(const State &s);
 void image_data(const std::uint8_t *data, std::size_t bytes);
 void local_copy(const State &s);

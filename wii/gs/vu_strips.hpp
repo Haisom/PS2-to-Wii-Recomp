@@ -52,6 +52,7 @@ PS2_VUF void mem_put(std::uint8_t *mem, Word q, Word lane, Word v) { ps2::vu_st3
 PS2_VUF float vf(const std::uint8_t *v, Word i) { return ps2::vu_ldf(v + i * 4u); }
 PS2_VUF Word vw(const std::uint8_t *v, Word i) { return ps2::vu_ld32(v + i * 4u); }
 PS2_VUF float number(Word v) { return vf1::from_bits(v); }
+PS2_VUF void put(Word *w, float v) { std::memcpy(w, &v, 4); }
 PS2_VUF Word bits(float v) { return vf1::to_bits(v); }
 PS2_VUF float most(float a, float b) { return vf1::vmax<float>(a, b); }
 PS2_VUF float least(float a, float b) { return vf1::vmin<float>(a, b); }
@@ -119,16 +120,39 @@ template <class Vertex, class LeftOut, class Head, class After, class Junk>
     if (!open(d, mem, prim, space)) return false;
     if (space.draw) {
         const bool st = space.textured && !d.t.env;
-        gs::StripWriter *const to = gs::strip_begin(n);
+        // (room for the runs' words, a run being three vertices or more: an eighth is more than they take)
+        gs::StripWriter *const to = gs::strip_begin(n + n / 8u + 1u);
         if (to) [[likely]] {
-            to->wind = d.t.cull != 0;
-            if (st) {
-                const float su = space.su, sv = space.sv;
-                for (Word i = 0; i < n; ++i, v += step) vertex.template operator()<true>(v, to->where(leave(left_out(v))), su, sv);
-            } else {
-                for (Word i = 0; i < n; ++i, v += step) vertex.template operator()<false>(v, to->where(leave(left_out(v))), 1.0f, 1.0f);
-            }
-            gs::strip_end(n);
+            // where the drawn triangles begin and end: each run becomes a strip of its own
+            static std::uint16_t run[kMost + 2];
+            Word runs = 0, k = 0;
+            bool drawn = false;
+            for (Word i = 0; i < n; ++i, v += step)
+                if (const bool now = !leave(left_out(v)) && i >= 2u; now != drawn) {
+                    run[k++] = static_cast<std::uint16_t>(i);
+                    drawn = now;
+                }
+            if (drawn) run[k++] = static_cast<std::uint16_t>(n);
+            const Word turns = d.t.cull, lead = to->lead;
+            Word *out = to->out - 1, vertices = 0;
+            const auto send = [&]<bool kTextured>(float su, float sv) __attribute__((always_inline)) {
+                const Word each = d.each + (kTextured ? 2u : 0u);
+                for (; runs * 2u < k; ++runs) {
+                    // (from an odd vertex on, that one twice: the triangles then turn as they do in the whole strip)
+                    const Word from = run[runs * 2u] - 2u, twice = turns & from & 1u, count = run[runs * 2u + 1u] - from;
+                    const std::uint8_t *p = at(mem, d.top + 1, 0) + from * step;
+                    *out++ = lead + count + twice;
+                    vertices += count + twice;
+                    if (twice) {
+                        vertex.template operator()<kTextured>(p, out, su, sv);
+                        out += each;
+                    }
+                    for (Word i = 0; i < count; ++i, p += step, out += each) vertex.template operator()<kTextured>(p, out, su, sv);
+                }
+            };
+            if (st) send.template operator()<true>(space.su, space.sv);
+            else send.template operator()<false>(1.0f, 1.0f);
+            gs::strip_end_runs(out, runs, vertices, n);
         } else {
             static std::uint8_t cut[kMost];
             Word *w = spare();

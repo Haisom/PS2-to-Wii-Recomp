@@ -637,7 +637,7 @@ struct Generator {
 
     // A game's larger programs call each other, and one is entered again where a call comes back to: what runs then may be a few
     // integer instructions up to the next call, for which all of its vector registers used to be read and written back (Tekken 5's
-    // kernel: 132 numbers, three thousand times a second). So where no vector register is needed from the entry to some way out,
+    // kernel: 132 numbers, two thousand times a frame). So where no vector register is needed from the entry to some way out,
     // those instructions are written once more (`light`, labels S_), in front, with the integer registers alone. Where one
     // needs more, the code goes on in the whole program (`full`), which reads the rest first.
     std::set<std::uint32_t> light;

@@ -1313,6 +1313,20 @@ void strip_end(std::uint32_t count) {
 #endif
 }
 
+void strip_end_runs(const std::uint32_t *end, std::uint32_t runs, std::uint32_t vertices, std::uint32_t count) {
+#ifdef PS2_GPU_NATIVE_STRIPS
+    gpu::strip_end_runs(end, runs, vertices);
+    g_state.count = 0;  // (as strip_send)
+    g_primitives += count;
+    g_writes[0x04] += count;
+#else
+    (void)end;
+    (void)runs;
+    (void)vertices;
+    (void)count;
+#endif
+}
+
 void strip_send(const std::uint32_t *words, const std::uint8_t *cut, std::uint32_t count) {
 #ifdef PS2_GPU_NATIVE_STRIPS
     State &s = g_state;

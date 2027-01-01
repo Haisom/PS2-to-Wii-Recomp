@@ -188,6 +188,7 @@ struct StripWriter {
     std::uint32_t each = 0, seen = 0, gap = 0, newer = 0;
     std::uint32_t put = 0;         // vertices in the list
     bool any = false;              // a triangle is in the list
+    std::uint32_t lead = 0;        // (strip_end_runs) what a run's first word is, less its number of vertices
     bool wind = false;             // every triangle keeps the turn it has in the strip (for a backend that culls by it)
     [[gnu::always_inline]] void again(const std::uint32_t *from) {
         for (std::uint32_t i = 0; i < each; ++i) out[i] = from[i];
@@ -241,6 +242,10 @@ struct StripWriter {
 };
 StripWriter *strip_begin(std::uint32_t count);
 void strip_end(std::uint32_t count);
+// The strip as runs of drawn triangles instead, each a strip of its own, written by the caller from out - 1 on without where():
+// a word, lead + its vertices, and then those. `end`: behind the last one. There is room for twice the vertices strip_begin was
+// told and eight more, the runs' words among them. `count`: the game's strip.
+void strip_end_runs(const std::uint32_t *end, std::uint32_t runs, std::uint32_t vertices, std::uint32_t count);
 // A strip kept by the backend to be drawn again as it is (a model's part that is the same every frame): strip_keep in
 // place of strip_end draws it and gives it back in `kept` (at == nullptr: drawn, but not kept); strip_again draws it
 // after strip_open and strip_transform set what it was made under (false: not drawn, it does not fit what is set

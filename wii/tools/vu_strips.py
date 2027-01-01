@@ -812,7 +812,7 @@ def code_of(name, f, finals, moving, turn):
              'const auto vertex = [&]<bool kTextured>(const std::uint8_t *v, std::uint32_t *w, float su, float sv) __attribute__((always_inline)) {']
     body += ['    ' + x for x in first + put]
     if not f.env:
-        body += ['    if constexpr (kTextured) {'] + ['        ' + x for x in texture] + [f'        w[{at}] = bits({s} * su);', f'        w[{at + 1}] = bits({t} * sv);', '    }']
+        body += ['    if constexpr (kTextured) {'] + ['        ' + x for x in texture] + [f'        put(w + {at}, {s} * su);', f'        put(w + {at + 1}, {t} * sv);', '    }']
     body += ['    (void)v, (void)su, (void)sv;', '};',
              'const auto head = [&] {'] + ['    ' + x for x in tag] + ['};', 'const auto after = [&] {'] + ['    ' + x for x in ends] + ['};',
              'const auto junk = [&] {'] + ['    ' + x for x in junk] + ['};', f'if (draw(r, mem, d, kPlace{name}, vertex, left_out, head, after, junk)) return;']

@@ -2637,6 +2637,7 @@ gs::StripWriter *writer_begin(std::uint32_t each, std::uint32_t count, bool alwa
     g_writer = gs::StripWriter{};
     g_writer.each = each;
     g_writer.out = reinterpret_cast<std::uint32_t *>(at + 4);
+    g_writer.lead = static_cast<std::uint32_t>(wl_gx_list_opcode[WL_GX_DIRECT_TRIANGLE_STRIP] | WL_GX_LIST_FORMAT) << 16;
     g_writer_list = at;
     return &g_writer;
 }
@@ -3078,6 +3079,44 @@ gs::StripWriter *strip_begin(std::uint32_t count) {
     return writer_begin(g_strip_each, count, g_strip_transformed);
 }
 void strip_end() { writer_end(); }
+// The runs as the list's primitives: each begins with a no-operation byte, the opcode and the count, a word as writer_end makes it,
+// so that every vertex stays on a word.
+void strip_end_runs(const std::uint32_t *end, std::uint32_t runs, std::uint32_t vertices) {
+    std::uint8_t *const at = g_writer_list;
+    g_writer_list = nullptr;
+    if (!at || !runs) return;
+    std::uint32_t *const first = reinterpret_cast<std::uint32_t *>(at);
+    const std::uint32_t words = static_cast<std::uint32_t>(end - first), bytes = (words * 4u + 31u) & ~31u;
+    g_stats.strips += runs;
+    g_stats.vertices += vertices;
+    const WlGxDirectList list = {at, bytes, runs, vertices, wl_gx_direct_list_shape()};
+    if (list.shape != 0 && at != g_writer_spare) {
+#if __BYTE_ORDER__ != __ORDER_BIG_ENDIAN__
+        for (std::uint32_t i = 0; i < words; ++i) first[i] = __builtin_bswap32(first[i]);
+#endif
+        std::memset(first + words, 0, bytes - words * 4u);
+        wl_gpu_buffer_commit_nosync(at, bytes);
+        if (wl_gx_direct_list_call(&list)) {
+            g_lists.used += bytes;
+            return;
+        }
+#if __BYTE_ORDER__ != __ORDER_BIG_ENDIAN__
+        for (std::uint32_t i = 0; i < words; ++i) first[i] = __builtin_bswap32(first[i]);
+#endif
+    }
+    // (no list can be called now: the vertices through the FIFO)
+    for (const std::uint32_t *run = first; run < end;) {
+        const std::uint32_t count = *run++ & 0xFFFFu;
+        wl_gx_direct_primitive_begin(WL_GX_DIRECT_TRIANGLE_STRIP, count);
+#if defined(__wii__)
+        wl_gx_direct_vertex_words(run, count * g_writer.each);
+#else
+        for (std::uint32_t v = 0; v < count; ++v) wl_gx_direct_vertex_words(run + v * g_writer.each, g_writer.each);
+#endif
+        wl_gx_direct_primitive_end();
+        run += count * g_writer.each;
+    }
+}
 // (PS2_GX_YUV=0: the 16-bit pictures the decoder converts, as before the TEV did it)
 HostPictureFormat host_picture_format() {
     static const bool yuv = !std::getenv("PS2_GX_YUV") || std::strcmp(std::getenv("PS2_GX_YUV"), "0") != 0;
