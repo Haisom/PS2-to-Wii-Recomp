@@ -25,6 +25,8 @@ enum Id {
     kHw,         // the EE's loads and stores of hardware registers (a DMA they start is inside)
     kVblank,     // a vertical blank's work, the frame handed to the display in it
     kPresent,    // a frame handed to the display
+    kSound,      // inside kIopJobs: the sound chip's mixing
+    kIpu,        // the IPU: a film's pictures decoded
     kCount
 };
 

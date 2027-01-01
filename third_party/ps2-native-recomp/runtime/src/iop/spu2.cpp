@@ -6,6 +6,7 @@
 #include "kernel.hpp"
 #include "../load_stats.hpp"
 #include "ps2/os.hpp"
+#include "ps2/spans.hpp"
 
 #include "ps2/state.hpp"
 #include "ps2/system.hpp"
@@ -1297,6 +1298,7 @@ void trace_tick();
 
 void tick() {
     const cost::Timer time_it(cost::kSpuTick);
+    const spans::Span span(spans::kSound);
     if (!g_trace.windows.empty()) trace_tick();
     trace::Call call(g_trace, 'T');
     std::int16_t out[kBatch * 2];

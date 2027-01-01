@@ -697,7 +697,7 @@ void on_vblank() {
 #if defined(PS2_SPANS)
         {
             // (the console's time by stretch of the runtime, in ms a vblank: ps2/spans.hpp)
-            static const char *const kNames[ps2::spans::kCount] = {"DMA to VIF1", "VIF1", "DMA to GIF", "other DMA", "part hook", "VU1 programs", "VU1 programs below 0x200", "kicks", "IOP", "IOP instructions", "IOP jobs", "GX prepare", "GX bind", "GX apply", "EE system calls", "EE hardware registers", "vblank", "present"};
+            static const char *const kNames[ps2::spans::kCount] = {"DMA to VIF1", "VIF1", "DMA to GIF", "other DMA", "part hook", "VU1 programs", "VU1 programs below 0x200", "kicks", "IOP", "IOP instructions", "IOP jobs", "GX prepare", "GX bind", "GX apply", "EE system calls", "EE hardware registers", "vblank", "present", "sound mixing", "film decoding"};
             const std::uint32_t vblanks = n - mark_vblank ? n - mark_vblank : 1;
             for (int i = 0; i < ps2::spans::kCount; ++i) {
                 WL_LOG_I(kTag, "span %s: %u us a vblank, %u times", kNames[i], static_cast<unsigned>(ps2::spans::g_ticks[i] * 1000000ull / 60750000ull / vblanks),

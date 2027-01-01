@@ -6,6 +6,7 @@
 #include "../hw.hpp"
 
 #include "ps2/os.hpp"
+#include "ps2/spans.hpp"
 #include "ps2/state.hpp"
 #include "ps2/system.hpp"
 
@@ -782,6 +783,7 @@ void drain() {
 }
 
 void step() {
+    const spans::Span span(spans::kIpu);
   for (;;) {
     g_out_full = false;
     if (g_busy && g_decoding) {
