@@ -42,6 +42,19 @@ class Explore(unittest.TestCase):
         self.assertEqual(explore.busiest(counts, 97), ["a", "b", "c"])
         self.assertEqual(explore.busiest({}, 97), [])
 
+    def test_covers_of_several_runs(self):
+        with tempfile.TemporaryDirectory() as folder:
+            kept, more, generated = Path(folder) / "cover.txt", Path(folder) / "more.txt", Path(folder) / "generated"
+            more.write_text("main 00100000\nmain 00101010 F\nm_001F0160_42CFEE72_ 001f2000\nhalf a li")
+            explore.merge_cover(kept, more)
+            more.write_text("main 00100000\nmain 00100000 F\n")
+            explore.merge_cover(kept, more)
+            self.assertEqual(kept.read_text(), "m_001F0160_42CFEE72_ 001f2000\nmain 00100000\nmain 00100000 F\nmain 00101010 F\n")
+            generated.mkdir()
+            for name, at in (("unit_0000", "00100000"), ("unit_0001", "00101000"), ("unit_0002", "001F2000"), ("m_001F0160_42CFEE72_unit_0002", "001F2000"), ("vu1_unseen_000", "00100000")):
+                (generated / f"{name}.cpp").write_text(f"PS2_AT(0x{at}u);\n")
+            self.assertEqual(explore.units_that_ran(generated, kept), ["m_001F0160_42CFEE72_unit_0002", "unit_0000"])
+
     def test_blocks_of_several_runs(self):
         with tempfile.TemporaryDirectory() as folder:
             kept, more = Path(folder) / "iop.txt", Path(folder) / "more.txt"

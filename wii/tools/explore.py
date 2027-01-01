@@ -12,7 +12,7 @@ folder, and taken into the next round:
     vu0/, vu1/    vector programs it sent that had no translation
     vu1_unseen/   vector programs found in its memory that no run has sent (vu_static.py): translated too, as another scene may
                   send them, and kept apart from the busy code on the Wii
-    busy.txt      how often the runs were seen in each unit of the translation
+    busy_4k.txt   how often the runs were seen in each unit of the translation
     explore.log   the last run's output
 
 With --pnach the program is translated with a PCSX2 patch file's changes in it (pnach.py), and patches.txt beside entries.txt is
@@ -21,7 +21,9 @@ what the runner's --patches takes.
 It ends when a run needs nothing new, or after --rounds, and then tunes the translation for the Wii (--no-tune leaves it out):
 
   * The units the runs were busiest in go to generated/hot_units.txt. The Wii's build makes those for speed and puts them in MEM1.
-    Units that ran less (warm_units.txt) are made for speed too and lie in MEM2. The others are made small.
+    The others that ran at all (warm_units.txt) are made for speed too and lie in MEM2. What never ran is made small.
+  * A run is recorded (cover.txt): loads and stores of code that ran and never left main memory there go without the test of their
+    address on the Wii, which serves one that leaves it after all from the fault it makes.
   * The I/O processor's blocks the runs went through (iop.txt) become C++, with --iopblocks (tools/iopblocks). Others are interpreted.
   * Status flags of the vector sums are worked out only where the game's main code reads them (eerecomp --vu0-flags-readers),
     which a fast form of those sums needs. Only when no recorded VU0 program reads flags.
@@ -57,6 +59,7 @@ WINDOWS = Path(__file__).resolve().with_name('windows.py')
 FINDER = Path(__file__).resolve().with_name('vu_static.py')
 STRIPS = Path(__file__).resolve().with_name('vu_strips.py')
 PNACH = Path(__file__).resolve().with_name('pnach.py')
+UNIT_KIB = '4'  # (of the game's code a unit: a call enters a whole unit, and the busy ones are picked by the unit)
 CLOCK = '1104537600'  # (the PS2's clock in every run, 1 January 2005: games keep the time in memory, and the runs are compared)
 
 
@@ -129,10 +132,12 @@ def translate(a, work, log, hot=(), flags_by_readers=False, iop=False, warm=()):
     tuned = []
     if flags_by_readers:
         tuned.append('--vu0-flags-readers')
+    if hot and (work / 'cover.txt').exists():
+        tuned += ['--far', work / 'cover.txt']
     if hot:
         (work / 'held.txt').write_text(''.join(u + '\n' for u in (*hot, *warm)))
         tuned += ['--held-units', work / 'held.txt']
-    call([a.eerecomp, a.program, '--entries', work / 'entries.txt', '--overlays', work / 'overlays', *a.toggles, *tuned, '--out', generated], log)
+    call([a.eerecomp, a.program, '--ee-unit-kib', UNIT_KIB, '--entries', work / 'entries.txt', '--overlays', work / 'overlays', *a.toggles, *tuned, '--out', generated], log)
     call([a.vurecomp, work / 'vu1', generated, '--vu0-dir', work / 'vu0', '--vu1-unseen', work / 'vu1_unseen', *([] if a.exact else ['--fast'])], log)
     (generated / 'vu1_strips.cpp').unlink(missing_ok=True)  # (strips() makes it, at the end)
     (generated / 'iop_blocks.cpp').unlink(missing_ok=True)
@@ -191,7 +196,7 @@ def busiest(counts, percent):
 def busy_units(a, work, runner):
     """The busy units of all runs on this folder so far, this last one's among them: those that hold a.busy percent of the samples,
     and those that hold nearly all of the rest."""
-    kept, counts = work / 'busy.txt', collections.Counter()
+    kept, counts = work / f'busy_{UNIT_KIB}k.txt', collections.Counter()
     if kept.exists():
         for line in kept.read_text().splitlines():
             n, unit = line.split()
@@ -208,6 +213,36 @@ def busy_units(a, work, runner):
     return hot, [u for u in busiest(counts, 99.5) if u not in hot]
 
 
+def merge_cover(kept, more):
+    """Adds what a run of a -DPS2_COVER build began (runtime/src/cover.cpp: an image and an address a line, ' F' behind it when a
+    load or store of that stretch went beyond main memory) to what the runs before it did."""
+    lines = {line for path in (kept, more) if path.exists() for line in path.read_text().splitlines() if re.fullmatch(r'\S+ [0-9a-f]{8}( F)?', line)}
+    kept.write_text(''.join(line + '\n' for line in sorted(lines)))
+
+
+def units_that_ran(generated, cover):
+    """The units of a translation with a stretch of code that a run began."""
+    began = collections.defaultdict(set)
+    for line in cover.read_text().splitlines():
+        image, at = line.split()[:2]
+        began['' if image == 'main' else image].add(int(at, 16))
+    return [f.stem for f in sorted(generated.glob('*unit_*.cpp'))
+            if unit_of(f'_ZN3gen{len(f.stem)}{f.stem}E') and not began[f.stem[:-len('unit_0000')]].isdisjoint(
+                int(x, 16) for x in re.findall(r'PS2_(?:COLD_)?AT\(0x([0-9A-Fa-f]+)u\)', f.read_text()))]
+
+
+def record(a, work, log):
+    """A run of a build that keeps which stretches of code it began and which of them left main memory. Whether there is a cover."""
+    runner = build(a, work, log, work / 'cover_build', '-DCMAKE_CXX_FLAGS=-DPS2_COVER')
+    folder, new = work / 'cover_run', work / 'cover_run.txt'
+    new.unlink(missing_ok=True)
+    play(a, work, runner, folder, PS2_COVER_OUT=str(new))
+    merge_cover(work / 'cover.txt', new)
+    shutil.rmtree(folder, ignore_errors=True)
+    new.unlink(missing_ok=True)
+    return (work / 'cover.txt').stat().st_size > 0
+
+
 def same_run(one, other):
     """Whether two runs left the same memory and the same pictures."""
     if not (one / 'ram.bin').exists() or not (other / 'ram.bin').exists():
@@ -220,6 +255,8 @@ def same_run(one, other):
 def tune(a, work, runner, log):
     """The translation made for the Wii's speed, if the run is the same with it. Prints what was done."""
     hot, warm = busy_units(a, work, runner)
+    if hot and record(a, work, log):
+        warm = [u for u in units_that_ran(work / 'generated', work / 'cover.txt') if u not in hot]
     readers = [p.name for p in sorted((work / 'vu0').glob('*.bin')) if reads_flags(p.read_bytes())]
     ways = [(hot, True)] if not readers else []
     ways += [(hot, False)] if hot else []
@@ -348,9 +385,9 @@ def strips(a, work, log, before):
     made.unlink(missing_ok=True)
 
 
-def build(a, work, log):
-    folder = a.build.resolve() if a.build else work / 'build'
-    call(['cmake', '-S', ROOT / 'wii', '-B', folder, '-G', 'Ninja', f'-DPS2_GENERATED={work / "generated"}', *a.cmake], log)
+def build(a, work, log, folder=None, *more):
+    folder = folder or (a.build.resolve() if a.build else work / 'build')
+    call(['cmake', '-S', ROOT / 'wii', '-B', folder, '-G', 'Ninja', f'-DPS2_GENERATED={work / "generated"}', *a.cmake, *more], log)
     call(['cmake', '--build', folder, '--target', 'ps2check', *(['-j', a.jobs] if a.jobs else [])], log)
     return folder / 'ps2check'
 
@@ -416,7 +453,7 @@ def main():
     ap.add_argument('--emulator', default='', help='what runs ps2check, for a build for another machine (qemu-ppc)')
     ap.add_argument('--jobs', type=int)
     ap.add_argument('--no-tune', action='store_true', help='leave the translation as the rounds made it')
-    ap.add_argument('--busy', type=float, default=90, help="the percent of the samples the units built for speed hold (90); fewer make the Wii's program smaller")
+    ap.add_argument('--busy', type=float, default=97, help="the percent of the samples the units in MEM1 hold (97); fewer make room there")
     ap.add_argument('--exact', action='store_true', help="vector programs with the console's exact arithmetic (vurecomp without --fast), which is too slow for a Wii")
     a = ap.parse_args(argv)
     a.more, a.toggles = more, []

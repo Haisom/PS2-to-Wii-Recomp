@@ -73,9 +73,12 @@ When a run needs nothing new, `explore.py` tunes the translation for the Wii and
 pictures and memory (`--no-tune` leaves this out):
 
 - It samples where the runs spend their time and lists the busy units in `generated/hot_units.txt`. The Wii's build makes those
-  for speed and puts them in MEM1, without being told. Units that ran less, in `generated/warm_units.txt`, are made for speed too
-  and lie in MEM2. The rest is made small: every load and store of the game is a call there. `--busy <percent>` sets how much of the time they cover (90). The link stops when the program is
+  for speed and puts them in MEM1, without being told. The others that ran at all, in `generated/warm_units.txt`, are made for
+  speed too and lie in MEM2. The rest is made small: every load and store of the game is a call there. `--busy <percent>` sets how much of the time the units in MEM1 cover (97). The link stops when the program is
   larger than the console's memory: list fewer then.
+- It records a run with a `-DPS2_COVER` build, in `cover.txt`. Loads and stores of code that ran and stayed in main memory go
+  without the test of their address (`eerecomp --far`). One that leaves it after all faults, and the runner serves it from the
+  fault: right, but slow, so record the scenes that matter.
 - With `--iopblocks <the program tools/iopblocks builds>` the blocks the I/O processor went through (the sound driver, mostly)
   become C++. The others are interpreted.
 - It has the vector flags worked out only where the game reads them, if no recorded VU0 program does. By default they are worked
