@@ -5,7 +5,8 @@ each vertex.
 
 For wii/tools/explore.py, which has to find that GX can move such vertices itself (wii/tools/vu_strips.py). One strip is seen in
 perspective with a vertex out of the GS's range and a gap in it, one is flat (W the same everywhere), and one is seen from
-behind, so that nothing of it is drawn. No game data.
+behind, so that nothing of it is drawn. The vertices of a fourth are bent first, by another VU1 program that is called with them:
+each by one or two joints' matrices and their weights. No game data.
 """
 import math
 import struct
@@ -70,6 +71,34 @@ program = [
     (branch(IBGTZ, 0, 14, -len(loop) - 1), NOPU), (NOPL, NOPU), (special(KICK, 0, 0, 2), NOPU), (NOPL, NOPU | EBIT), (NOPL, NOPU),
 ]
 
+# The program that bends: XYZ of a vertex by joint Z of its weights' quadword (times X) and joint W (times Y, if that is not 0).
+# CALLS starts it with the vertices in VI1 and then the one that draws; its address is given in VU1's memory.
+CALLS, BENDS, ADDRESS, JOINTS, WEIGHTS = 96, 104, 10, 600, 90
+IBNE = 0x29
+def jalr(link, to): return lower(0x25, 0, link, to, 0)
+def jr(to): return lower(0x24, 0, 0, to, 0)
+
+
+calls = [(special(XTOP, 0, 1, 0), NOPU), (ilw(X, 3, 0, ADDRESS), NOPU), (iaddiu(1, 1, 1), NOPU), (NOPL, NOPU), (jalr(15, 3), NOPU), (NOPL, NOPU),
+         (jr(0), NOPU), (NOPL, NOPU)]
+bend = [
+    (lq(XYZ, 1, 4, 0), NOPU), (lq(X | Y, 3, 5, 0), NOPU), (ilw(Z, 7, 5, 0), NOPU), (ilw(W, 9, 5, 0), NOPU), *wait,
+    *[(lq(XYZ, 20 + i, 7, JOINTS + i), NOPU) for i in range(4)], *[(lq(XYZ, 24 + i, 9, JOINTS + i), NOPU) for i in range(4)],
+    (NOPL, upper(0x18, ALL, 3, 1, 10)),              # MULx vf10, vf1, vf3x
+    (NOPL, upper(0x19, ALL, 3, 1, 12)), *wait,       # MULy vf12, vf1, vf3y: all 0 when the weight is
+    (0x1A << 25 | 8 << 16 | 6 << 11, NOPU),          # FMAND vi8, vi6
+    (NOPL, upper_acc(0x18, XYZ, 10, 20)), (NOPL, upper_acc(0x09, XYZ, 10, 21)), (NOPL, upper_acc(0x0A, XYZ, 10, 22)),
+    (isubiu(3, 3, 1), upper(0x0B, XYZ, 10, 23, 13)), *wait,   # MADDw vf13, vf23, vf10w
+    (branch(IBEQ, 8, 6, 6), NOPU), (NOPL, NOPU),
+    (NOPL, upper_acc(0x1B, XYZ, 0, 13)), (NOPL, upper_acc(0x08, XYZ, 12, 24)), (NOPL, upper_acc(0x09, XYZ, 12, 25)),
+    (NOPL, upper_acc(0x0A, XYZ, 12, 26)), (NOPL, upper(0x0B, XYZ, 12, 27, 13)), *wait,
+    (sq(XYZ, 13, 4, 0), NOPU), (iaddiu(4, 4, 3), NOPU), (iaddiu(5, 5, 1), NOPU), (NOPL, NOPU),
+]
+program += [(NOPL, NOPU)] * (CALLS - len(program)) + calls
+program += [(ilw(W, 3, 1, -1), NOPU), (iaddiu(4, 1, 0), NOPU), (iaddiu(5, 1, WEIGHTS - 1), NOPU), (iaddiu(6, 0, 15), upper(0x13, W, 0, 0, 1)), *bend,
+            (branch(IBNE, 0, 3, -len(bend) - 1), NOPU), (NOPL, NOPU), (jr(15), NOPU), (NOPL, NOPU)]
+assert len(program) < 256 and len(calls) == BENDS - CALLS
+
 
 def floats(*v): return list(struct.unpack(f'<{len(v)}I', struct.pack(f'<{len(v)}f', *v)))
 def qw(lo, hi): return [lo & 0xFFFFFFFF, lo >> 32 & 0xFFFFFFFF, hi & 0xFFFFFFFF, hi >> 32]
@@ -82,8 +111,9 @@ head = tag(3, 0, 0, 1, 0xE) + ad(0x06, tex0) + ad(0x3F, 0) + ad(0x00, 4 | 1 << 3
 assert len(head) == 4 * (TAG + 1)
 
 
-def strip(columns, rows):
-    """A strip's upload: the rows of its matrix (X, Y, Z and W of a vertex), and its vertices behind their number."""
+def strip(columns, rows, joints=()):
+    """A strip's upload: the rows of its matrix (X, Y, Z and W of a vertex), and its vertices behind their number. joints: the
+    columns of the matrices it is bent by, the first at its left end and the second at its right."""
     count = 2 * columns
     words = [0, 0, 0, count]
     for i in range(count):
@@ -94,7 +124,15 @@ def strip(columns, rows):
         words += floats(x * 0.5, y * 0.5, 1.0, 0.0)
     matrix = [n for column in zip(*rows) for n in floats(*column)]
     words = [0x6C000000 | 4 << 16] + matrix + [0x6C000000 | TAG + 1 << 16 | OUT] + head + [0x6C008000 | len(words) // 4 << 16] + words
-    return words + [0x14000000]                      # MSCAL 0
+    if not joints:
+        return words + [0x14000000]                  # MSCAL 0
+    words += [0x6C000000 | 1 << 16 | ADDRESS, BENDS, 0, 0, 0, 0x6C000000 | 4 * len(joints) << 16 | JOINTS]
+    words += [n for joint in joints for column in joint for n in floats(*column, 0.0)]
+    words += [0x6C008000 | count << 16 | WEIGHTS]
+    for i in range(count):
+        share = min(1.0, max(0.0, (i // 2 - 2) / (columns - 5)))
+        words += floats(1.0 - share, share) + [0, 4]
+    return words + [0x14000000 | CALLS]
 
 
 upload = [0, 0x03000000 | 100, 0x02000000 | 100, 0x01000101, 0x4A000000 | len(program) << 16]
@@ -108,6 +146,9 @@ upload += [0x10000000]                               # FLUSHE
 upload += strip(9, [(40.0, 0.0, 0.0, 2048.0), (0.0, 30.0, 0.0, 2160.0), (0.0, 0.0, 1000.0, 5.0e5), (0.0, 0.0, 0.0, 1.0)])
 upload += [0x10000000]
 upload += strip(9, [(-40.0, 0.0, 0.0, 2048.0), (0.0, 30.0, 0.0, 2000.0), (0.0, 0.0, 1000.0, 5.0e5), (0.0, 0.0, 0.0, 1.0)])
+upload += [0x10000000]
+upload += strip(9, [(40.0, 0.0, 0.0, 2048.0), (0.0, 30.0, 0.0, 1960.0), (0.0, 0.0, 1000.0, 5.0e5), (0.0, 0.0, 0.0, 1.0)],
+                [[(1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0), (-1.0, 0.0, 0.0)], [(0.8, 0.6, 0.0), (-0.6, 0.8, 0.0), (0.0, 0.0, 1.0), (1.0, 0.5, 0.0)]])
 upload += [0x10000000]
 upload += [0] * (-len(upload) % 4)
 
@@ -157,4 +198,5 @@ for i, (address, blob) in enumerate(((TEXT, code), (DATA, bytes(data)))):
 Path(sys.argv[1]).write_bytes(bytes(elf))
 if len(sys.argv) > 2:
     image = b''.join(struct.pack('<2I', *pair) for pair in program)
-    (Path(sys.argv[2]) / '0123456789ABCDEF_0000.bin').write_bytes(image + bytes(16384 - len(image)))
+    for name in ('0123456789ABCDEF_0000', f'1123456789ABCDEF_{BENDS * 8:04X}'):
+        (Path(sys.argv[2]) / f'{name}.bin').write_bytes(image + bytes(16384 - len(image)))

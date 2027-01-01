@@ -58,4 +58,11 @@ done
 # libfat's cache of the SD card must have its wrapper around it (wii/wl/platform/wii/sd_cache_split.c).
 map=$(find "$scratch/wii" -name 'ps2wii*.map' ! -name '*loader*' | head -1)
 grep -q '__wrap_dvmDiscCacheCreate' "$map" && grep -q 'libfat.a(dvm_cache' "$map" || { echo "The SD card's cache has no wrapper"; exit 1; }
+# The paired singles of wii/gs/vu_bend.hpp: compiled here, and run where there is a Dolphin (tests/wii/vu_bend.cpp). KEEP_BEND: where to put it.
+"$DEVKITPRO/devkitPPC/bin/powerpc-eabi-g++" -mrvl -mcpu=750 -meabi -mhard-float -D__wii__ -DGEKKO -DPS2_VU_MEM_NATIVE=1 -DPS2_VU_DOUBLE=1 -std=gnu++20 \
+    -O2 -ffp-contract=fast -ffunction-sections -Wl,--gc-sections -I wii -I "$native/runtime/src" -I "$native/runtime/include" \
+    -isystem "$DEVKITPRO/libogc/include" tests/wii/vu_bend.cpp -L"$DEVKITPRO/libogc/lib/wii" -logc -lm -o "$scratch/bend.elf" >>"$log" 2>&1 &&
+    elf2dol=$(command -v elf2dol || echo "$DEVKITPRO/tools/bin/elf2dol") && "$elf2dol" "$scratch/bend.elf" "$scratch/bend.dol" ||
+    { grep -E 'error|undefined' "$log" | tail -n 20; exit 1; }
+[ -z "${KEEP_BEND:-}" ] || cp "$scratch/bend.dol" "$KEEP_BEND"
 echo "Linked the Wii runner and its loader: $(stat -c %s "$scratch/wii/ps2wii.dol") and $(stat -c %s "$scratch/wii/ps2wii_loader.dol") bytes"

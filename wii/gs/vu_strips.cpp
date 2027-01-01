@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "gs/vu_strips.hpp"
+#include "gs/vu_bend.hpp"
 #include "gs/strip_lights.hpp"
 
 #include <algorithm>
@@ -69,7 +70,7 @@ bool lights_fit(const gs::StripTransform &t) {
 
 void add(const ps2::vu::NativeBody *strips, Word count) {
     ps2::vu::register_native_bodies(strips, count);
-    std::fprintf(stderr, "[vu] %u VU1 programs leave their strips' vertices to GX\n", static_cast<unsigned>(count));
+    std::fprintf(stderr, "[vu] %u VU1 programs draw strips GX moves, or bend vertices in paired singles\n", static_cast<unsigned>(count));
 }
 
 bool start() {
@@ -168,6 +169,28 @@ bool asked(const Place &place) {
     return !only || std::strstr(only, place.key) != nullptr;
 }
 void refused(const Place &place) { ++row(place).refused; }
+
+void bend_check(const Place &place, const Bend &b, const std::uint8_t *mem, const std::uint8_t *mine, Word top, Word n) {
+    Row &to = row(place);
+    ++to.strips;
+    to.vertices += n;
+    const auto apart = [&](Word q) {
+        float most_ = 0.0f;
+        for (Word k = 0; k < 3; ++k) {
+            const float theirs = vf(mem + q * 16u, k), ours = vf(mine + q * 16u, k);
+            const float off = std::fabs(theirs - ours) / std::max(1.0f, std::fabs(theirs));
+            most_ = std::max(most_, bits(theirs) == bits(ours) ? 0.0f : off >= 0.0f ? off : 1e9f);  // (1e9: one is no number)
+        }
+        return most_;
+    };
+    for (Word i = 0; i < n; ++i) {
+        const Word v = top + 1 + i * b.stride;
+        const float off = apart(v + b.to);
+        to.far_place = std::max(to.far_place, off);
+        if (off > 1e-4f) ++to.place;
+        if (b.normal != kBack && apart(v + b.normal_to) > 1e-4f) ++to.colour;
+    }
+}
 
 Check *check_begin(const Strip &, const ps2::Vu0Regs &r, const std::uint8_t *mem) {
     static Check c;

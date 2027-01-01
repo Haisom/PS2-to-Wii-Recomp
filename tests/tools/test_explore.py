@@ -49,10 +49,12 @@ class Explore(unittest.TestCase):
                               "1123456789ABCDEF - 1 20 wrong: 0 0 2 0 0; 0; 0.06 1e+06\n"
                               "2123456789ABCDEF t 0 0 wrong: 0 0 0 0 0; 9; 0 0\n"
                               "3123456789ABCDEF t 5 200 wrong: 0 0 2 0 0; 0; 0.06 1\n"
-                              "4123456789ABCDEF t 5 2000 wrong: 0 0 0 0 1; 0; 0.06 1\n")
+                              "4123456789ABCDEF t 5 2000 wrong: 0 0 0 0 1; 0; 0.06 1\n"
+                              "5123456789ABCDEF bend 9 300 wrong: 0 0 0 0 0; 0; 0 0\n"
+                              "6123456789ABCDEF bend 9 3000 wrong: 0 0 1 0 0; 0; 0 0\n")
             ways, wrong = explore.found_by_check(report)
-            self.assertEqual(ways, {"0123456789ABCDEF tft", "1123456789ABCDEF -", "3123456789ABCDEF t", "4123456789ABCDEF t"})  # (the third was refused each time)
-            self.assertEqual(wrong, {"1123456789ABCDEF", "4123456789ABCDEF"})
+            self.assertEqual(ways, {"0123456789ABCDEF tft", "1123456789ABCDEF -", "3123456789ABCDEF t", "4123456789ABCDEF t", "5123456789ABCDEF bend", "6123456789ABCDEF bend"})  # (the third was refused each time)
+            self.assertEqual(wrong, {"1123456789ABCDEF", "4123456789ABCDEF", "6123456789ABCDEF"})
             self.assertEqual(explore.found_by_check(Path(folder) / "none"), (set(), set()))
 
     def test_how_far_pictures_are_apart(self):

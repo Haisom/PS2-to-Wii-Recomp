@@ -24,7 +24,7 @@ Nothing from a game is committed: no disc files, generated code, dumps or frames
 | Path | What |
 |---|---|
 | `wl/` | modules of [WiiLibs](https://github.com/wize-logic/WiiLibs) |
-| `gs/` | the Graphics Synthesizer on GX, behind the runtime's drawing interface, and the strips GX moves itself (`vu_strips.hpp`) |
+| `gs/` | the Graphics Synthesizer on GX, behind the runtime's drawing interface, and the strips GX moves itself (`vu_strips.hpp`), and bent vertices in paired singles (`vu_bend.hpp`) |
 | `iop/` | the sound chip's mixing in paired singles |
 | `host/` | the runner (`main_wii.cpp`), its launcher, the PC checker (`check_main.cpp`), the disc reader, the linker script. `title.hpp` is what a title's own code is to the runner |
 | `loader/` | the small `boot.dol` the Homebrew Channel starts, which loads the runner |
@@ -135,12 +135,18 @@ What to know:
 
 - GX clips a triangle that reaches out of the GS's range, where a program leaves it out whole. A game's own clipper that looks
   for those finds none, and has nothing to do.
-- Left on the processor: skinning (a place made of several matrices), programs whose vertices do not lie behind a quadword that
+- Left on the processor: bending (below), programs whose vertices do not lie behind a quadword that
   holds their number, strips that are not ST, RGBAQ and XYZF2, and everything a run did not go through.
 - GX lights with normals of unit length. Where a game's skinning leaves shorter ones, at a bent joint, the shade is a little
   brighter than the console's.
 - Fog is not drawn, as on the way without this.
 - `PS2_NO_VU_STRIPS=1` leaves it out. `vu_strips.py <folder>/vu1 <out.cpp> --list` says of every program why it is left.
+
+GX gives a vertex one matrix and has no sum of several, which a model that bends at its joints needs. A program that bends
+vertices in place, each by the matrices of up to four joints and their weights, is recognised too, and done in the processor's
+paired singles (`gs/vu_bend.hpp`): the matrices are summed first, and the place and the normal go through the sum. In Dolphin
+that takes about 90 cycles for a vertex with up to four joints and a normal. `explore.py` holds every bent vertex of its run
+against the program's own. The program that draws them may still leave the rest to GX.
 
 ## A title of its own
 

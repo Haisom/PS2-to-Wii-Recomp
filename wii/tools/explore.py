@@ -21,8 +21,8 @@ It ends when a run needs nothing new, or after --rounds, and then tunes the tran
   * The units the runs were busiest in go to generated/hot_units.txt. The Wii's build makes those for speed, the others small.
   * Status flags of the vector sums are worked out only where the game's main code reads them (eerecomp --vu0-flags-readers),
     which a fast form of those sums needs. Only when no recorded VU0 program reads flags.
-
   * Vector programs that only move and light a strip's vertices leave that to GX (vu_strips.py), in generated/vu1_strips.cpp.
+    One that bends vertices by joints' matrices is done in the Wii's paired singles: GX has no sums of matrices.
     Only the ways the runs were seen to go (strips.txt) are kept. Every strip is held against the packet the program itself
     makes, and the pictures GX makes are compared with and without; strips_left.txt names the programs that stay as they are.
 
@@ -211,14 +211,15 @@ def tune(a, work, runner, log):
 
 def found_by_check(path):
     """What a run with PS2_VU_STRIP_CHECK wrote (wii/gs/vu_strips.hpp): the ways it went, and the programs with wrong strips. Of
-    the colours one vertex in a hundred may be clearly off: GX lights with normals of unit length, a skinned model's are not all."""
+    the colours one vertex in a hundred may be clearly off: GX lights with normals of unit length, a skinned model's are not all.
+    (Of a program that bends vertices the normals stand there, and none may be.)"""
     ways, wrong = set(), set()
     for line in path.read_text().splitlines() if path.exists() else []:
-        m = re.fullmatch(r'([0-9A-F]{16}) ([tf]+|-) (\d+) (\d+) wrong: ([\d ]+); \d+; \S+ \S+', line)
+        m = re.fullmatch(r'([0-9A-F]{16}) ([tf]+|-|bend) (\d+) (\d+) wrong: ([\d ]+); \d+; \S+ \S+', line)
         if m and int(m.group(3)):
             ways.add(f'{m.group(1)} {m.group(2)}')
             place, depth, colour, texture, cut = map(int, m.group(5).split())
-            if place or depth or texture or cut or colour * 100 > int(m.group(4)):
+            if place or depth or texture or cut or colour * (1 << 30 if m.group(2) == 'bend' else 100) > int(m.group(4)):
                 wrong.add(m.group(1))
     return ways, wrong
 
@@ -295,7 +296,9 @@ def strips(a, work, log, before):
         for folder in (plain, moved):
             shutil.rmtree(folder, ignore_errors=True)
         if share <= 0.02:
-            print(f'strips for GX: {len({w.split()[0] for w in ways})} vector programs leave their vertices to it'
+            bend = sum(w.endswith(' bend') for w in ways)
+            print(f'strips for GX: {len({w.split()[0] for w in ways}) - bend} vector programs leave their vertices to it'
+                  + (f', {bend} bend vertices in paired singles' if bend else '')
                   + (f', {len(leave)} do not fit' if leave else '') + f'; the run is the same, at most {100 * share:.2f}% of a picture is drawn differently', flush=True)
             return
         print('strips for GX taken back: ' + ('the run differs' if share == 1.0 else f'{100 * share:.1f}% of a picture is drawn differently'), flush=True)

@@ -57,12 +57,13 @@ python3 -c 'import struct, sys
 got = struct.unpack_from("<13I", open(sys.argv[1], "rb").read(), 0x300000)
 assert got[1:4] == (0x600D0001, 0x600D0002, 0x600DBEEF) and got[8] == 0 and got[12] == 0xCAFE0001, [hex(w) for w in got]' "$scratch/hidden.ram"
 # A vector program that only moves a strip's vertices leaves that to GX: every strip is held against the program's own, and the
-# pictures GX makes with and without are compared (--jobs is the machine's to choose).
+# pictures GX makes with and without are compared. One that bends vertices is held against its own numbers. (The one that does
+# not fit only jumps to the program that draws.)
 python3 tests/ee/strip_program.py "$scratch/strip.elf"
 python3 wii/tools/mkiso.py "$scratch/strip.iso" "$scratch/strip.elf" >/dev/null
 python3 wii/tools/explore.py "$scratch/strip.elf" --disc "$scratch/strip.iso" --work "$scratch/strip" --frames 61 \
     --eerecomp "$scratch/eerecomp" --vurecomp "$scratch/vurecomp" | tee "$scratch/strip.log"
-grep -q '^strips for GX: 1 vector programs leave their vertices to it; the run is the same' "$scratch/strip.log"
+grep -q '^strips for GX: 1 vector programs leave their vertices to it, 1 bend vertices in paired singles, 1 do not fit; the run is the same' "$scratch/strip.log"
 mkdir "$scratch/run-gx"
 PS2_GS=gpu PS2_ONE_THREAD=1 "$scratch/host/ps2check" --disc "$scratch/machine.iso" --frames 30 --frames-dir "$scratch/run-gx" --frame-every 10 >>"$log" 2>&1
 python3 tests/ee/check_machine.py "$scratch/run-host" "$scratch/run-ppc-be" "$scratch/run-gx"

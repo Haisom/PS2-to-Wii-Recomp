@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 """Finds the vector programs of a game that only move and light a strip's vertices, and writes code that leaves that to GX.
+Those that bend vertices by a model's joints are written in paired singles.
 
   vu_strips.py <folder of VU1 recordings> <out.cpp> [--leave <file>] [--list]
 
@@ -20,6 +21,10 @@ to stay the same.
 Lights of the usual form (up to three rows times the normal, not below 0, times a colour, and an ambient one) become GX's
 lights, a texture's coordinates made from the normal GX's coordinate generation. What else a vertex needs (an alpha from a
 highlight, say) is written out as C++, worked out by the processor.
+
+A program that draws nothing but bends vertices in place, each by the matrices of up to four joints and their weights, is told
+to wii/gs/vu_bend.hpp, which does it in the Wii's paired singles: GX cannot add matrices up. What was read out of it is tried on
+random vertices first.
 
 Each way is compiled with the numbers it takes for granted as a test, and falls back to the translated program when they do
 not hold (wii/gs/vu_strips.hpp). ps2check with PS2_VU_STRIP_CHECK=<file> holds every strip against the packet the
@@ -122,8 +127,7 @@ class Run(vu_sym.Machine):
         _, _, op, values, taken, target = self.events[-1]
         if any(moves(v) for v in values):
             self.moving.append((pc, op, values))
-            if self.env is not None:
-                taken = decides(op, [self.env.word(v) for v in values])
+            taken = self.turn(op, values, taken)
         else:
             kind = 0x28 if op == 0x29 else op
             key = (kind, values)
@@ -132,6 +136,9 @@ class Run(vu_sym.Machine):
                 self.tests.append((kind, values, self.held[key]))
             taken = self.held[key] != (op == 0x29)
         return ('jump', target) if taken else None
+
+    def turn(self, op, values, taken):
+        return taken if self.env is None else decides(op, [self.env.word(v) for v in values])
 
 
 def ways(code, entry, limit=24):
@@ -727,6 +734,20 @@ def fixed_leaf(e, kind):
     raise No(f'starts from {t}')
 
 
+def register_lines(after, finals, moving):
+    """What puts the registers a way leaves where they are fixed, and what puts junk into the others."""
+    ends = []
+    for (kind, n, *lane), x in finals:
+        if kind == 'f':
+            # (a word that is no number goes through as it is)
+            ends.append(f'reg_put(r, {n}, {lane[0]}, {after.f(x)});')
+        elif x and not isinstance(x[0], str):
+            ends.append(f'r.vi[{n}] = static_cast<std::uint16_t>({x[0]} + {x[1]} * static_cast<int>(top) + {x[2]} * static_cast<int>(out) + {x[3]} * static_cast<int>(d.count));')
+        else:
+            ends.append(f'r.vi[{n}] = static_cast<std::uint16_t>({after.w(x)});')
+    return ends, [f'reg_put(r, {k[1]}, {k[2]}, number(0x6BADF00Du));' if k[0] == 'f' else f'r.vi[{k[1]}] = 0x5A5Au;' for k in moving]
+
+
 def code_of(name, f, finals, moving, turn):
     """One way as the C++ of a block: `return` when the strip was drawn."""
     outer = Writer(fixed_leaf, 'k')
@@ -777,18 +798,9 @@ def code_of(name, f, finals, moving, turn):
     first = inner.lines[:plain]
     cut = f'vw(v, {(f.cut[2] - 1 - f.vertex * f.stride) * 4 + f.cut[3]}) & 0x8000u' if f.cut else '0u'
     after = Writer(fixed_leaf, 'a')
-    ends = []
-    for (q, l), x in sorted(f.stores.items()):
-        ends.append(f'mem_put(mem, {q}u, {l}, {after.w(x)});')
-    for (kind, n, *lane), x in finals:
-        if kind == 'f':
-            # (a word that is no number goes through as it is)
-            ends.append(f'reg_put(r, {n}, {lane[0]}, {after.f(x)});')
-        elif x and not isinstance(x[0], str):
-            ends.append(f'r.vi[{n}] = static_cast<std::uint16_t>({x[0]} + {x[1]} * static_cast<int>(top) + {x[2]} * static_cast<int>(out) + {x[3]} * static_cast<int>(d.count));')
-        else:
-            ends.append(f'r.vi[{n}] = static_cast<std::uint16_t>({after.w(x)});')
-    junk = [f'reg_put(r, {k[1]}, {k[2]}, number(0x6BADF00Du));' if k[0] == 'f' else f'r.vi[{k[1]}] = 0x5A5Au;' for k in moving]
+    ends = [f'mem_put(mem, {q}u, {l}, {after.w(x)});' for (q, l), x in sorted(f.stores.items())]
+    more, junk = register_lines(after, finals, moving)
+    ends += more
     junk += [f'for (std::uint32_t i = 0; i < d.count; ++i) mem_put(mem, top + {1 + q}u + i * {f.stride}u, {l}, 0x6BADF00Du);' for q, l in f.scratch]
     tag = [f'mem_put(mem, out + {q}u, {l}, {after.w(x)});' for (q, l), x in sorted(f.head.items())]
     # (`after` reads what the program found: all of it before anything is written)
@@ -822,13 +834,19 @@ def finals_of(code, entry, f, m):
         finally:
             TOP, OUT = kept
         return r
-    base = leaves_them(TOP, OUT, 8)
-    others = [leaves_them(TOP + 8, OUT, 8), leaves_them(TOP, OUT + 8, 8), leaves_them(TOP, OUT, 16), leaves_them(TOP + 8, OUT + 8, 5)]
+    return left_by([leaves_them(TOP, OUT, 8), leaves_them(TOP + 8, OUT, 8), leaves_them(TOP, OUT + 8, 8), leaves_them(TOP, OUT, 16),
+                    leaves_them(TOP + 8, OUT + 8, 5)])
+
+
+def left_by(runs):
+    """finals_of for runs at TOP and OUT with 8 vertices, 8 further on each, with 16, and with 5 at both 8 further on; then others
+    like the first."""
+    base, others = runs[0], runs[1:]
     fixed, moving = [], []
     for n in range(1, 33):
         for l in range(4):
             found = [(m.vf[n][l] if n < 32 else m.acc[l]) for m in (base, *others)]
-            if found[0] == (mk('r', n, l) if n < 32 else mk('acc0', l)):
+            if all(x == (mk('r', n, l) if n < 32 else mk('acc0', l)) for x in found):
                 continue
             if any(x != found[0] or moves(x) or any(y[0] == 'acc0' for y in leaves(x)) for x in found):
                 moving.append(('f', n, l))
@@ -836,12 +854,12 @@ def finals_of(code, entry, f, m):
                 fixed.append((('f', n, l), found[0]))
     for n in range(1, 15):
         found = [m.vi[n] for m in (base, *others)]
-        if found[0] == mk('vi', n) or CALLED and (n == 1 and found[:3] == [TOP, TOP + 8, TOP] or n == 2 and found[:3] == [OUT, OUT, OUT + 8]):
+        if all(x == mk('vi', n) for x in found) or CALLED and (n == 1 and found[:3] == [TOP, TOP + 8, TOP] or n == 2 and found[:3] == [OUT, OUT, OUT + 8]):
             continue
         if all(is_int(x) for x in found):
             slopes = [(signed(x - found[0])) / 8 for x in found[1:4]]
             number = found[0] - slopes[0] * TOP - slopes[1] * OUT - slopes[2] * 8
-            if all(s == int(s) for s in slopes) and (number + slopes[0] * (TOP + 8) + slopes[1] * (OUT + 8) + slopes[2] * 5 - found[4]) % 65536 == 0:
+            if all(s == int(s) for s in slopes) and (number + slopes[0] * (TOP + 8) + slopes[1] * (OUT + 8) + slopes[2] * 5 - found[4]) % 65536 == 0 and all(x == found[0] for x in found[5:]):
                 fixed.append((('i', n), tuple(int(x) for x in (number, *slopes))))
                 continue
         elif all(x == found[0] and not moves(x) for x in found):
@@ -893,6 +911,242 @@ def strips_of(code, entry):
     return taken, left
 
 
+# ---- programs that bend vertices -------------------------------------------------------------------------------------------
+class BendRun(Run):
+    """A program called with its vertices at VI1, their number in the W before them. Its tests of the vertices go as `turns`
+    says, then not taken; a quadword found by a word of a vertex is ('in', 'A?', the word, what is added, lane)."""
+
+    def __init__(self, code, entry, count, turns=(), env=None):
+        super().__init__(code, entry, count, (), env)
+        self.vi[1] = TOP + 1
+        self.turns, self.turned = list(turns), []
+
+    def turn(self, op, values, taken):
+        if self.env is not None:
+            taken = super().turn(op, values, taken)
+        else:
+            taken = self.turns.pop(0) if self.turns else False
+        self.turned.append(taken)
+        return taken
+
+    def rd(self, q, l):
+        if is_int(q):
+            return super().rd(q, l)
+        add = 0
+        while q[0] == 'iadd' and is_int(q[2]):
+            q, add = q[1], add + q[2]
+        return mk('in', 'A?', q, signed(add) & 1023, l)
+
+    def bent(self):
+        """The quadwords of the vertices it changes: {quadword from the header: its X, Y and Z}."""
+        if any(e[0] in ('store?', 'limit', 'kick', 'ebit') for e in self.events) or self.tests or self.calls_top or \
+                [e[2] for e in self.events if e[0] == 'jr'] != [RETURN // 8]:
+            raise No('does more than change its vertices')
+        found = {}
+        for (q, l), v in self.mem.items():
+            if v != self.initial(q, l):
+                found.setdefault(q - TOP, {})[l] = v
+        if any(set(v) != {0, 1, 2} or not 0 < q < 300 for q, v in found.items()):
+            raise No('changes more than places and normals')
+        return {q: [v[l] for l in range(3)] for q, v in found.items()}
+
+
+def products(e):
+    """e as a sum of products of atoms: {the atoms, sorted by name: how often}."""
+    t = e[0]
+    if t == 'in':
+        return {(e,): 1.0}
+    if t == 'k':
+        return {(): e[1]}
+    if t not in ('add', 'sub', 'mul', 'neg'):
+        raise No(f'bends with {t}')
+    a, b = products(e[1]), products(e[2]) if len(e) > 2 else {}
+    r = {}
+    if t == 'mul':
+        pairs = [(tuple(sorted(x + y, key=repr)), m * n) for x, m in a.items() for y, n in b.items()]
+    else:
+        pairs = [(x, -m if t == 'neg' else m) for x, m in a.items()] + [(y, -n if t == 'sub' else n) for y, n in b.items()]
+    for k, n in pairs:
+        r[k] = r.get(k, 0.0) + n
+    if len(r) > 64:
+        raise No('bends with too many numbers')
+    return r
+
+
+def joints_of(lanes):
+    """What X, Y and Z are made of: (the quadword that is bent, whether it is a place, {joint's word: (weight's word, its first
+    quadword less the word)}). A place has a fourth column, times the weight alone."""
+    columns = {}
+    for l, e in enumerate(lanes):
+        for atoms, n in products(e).items():
+            far = [x for x in atoms if x[1] == 'A?']
+            near = [x for x in atoms if x[1] == 'T']
+            if n != 1.0 or len(far) != 1 or len(near) not in (1, 2) or len(far) + len(near) != len(atoms) or far[0][4] != l or \
+                    far[0][2][0] != 'lo16' or far[0][2][1][:2] != ('in', 'T'):
+                raise No('is not a sum of weights, matrices and a place')
+            columns.setdefault(far[0][2][1], {}).setdefault(far[0][3], {})[l] = near
+    sources, joints, sizes = set(), {}, set()
+    for joint, by in columns.items():
+        base = min(by)
+        sizes.add(len(by))
+        if sorted(by) != list(range(base, base + len(by))) or any(set(c) != {0, 1, 2} for c in by.values()):
+            raise No('has matrices of another form')
+        both = set.intersection(*(set(near) for c in by.values() for near in c.values()))
+        if len(both) != 1:
+            raise No('has no one weight for a joint')
+        weight, = both
+        for add, c in by.items():
+            for near in c.values():
+                rest = [x for x in near if x != weight]
+                if add - base == 3 and not rest:
+                    continue
+                if add - base == 3 or len(rest) != 1 or rest[0][3] != add - base:
+                    raise No('has matrices of another form')
+                sources.add(rest[0][2])
+        joints[joint] = weight, base
+    if len(sources) != 1 or sizes not in ({3}, {4}):
+        raise No('bends more than one thing at once')
+    return sources.pop(), sizes == {4}, joints
+
+
+class Bend:
+    """What is told of a program: wii/gs/vu_bend.hpp's Bend, and its registers."""
+
+
+def bend_of(code, entry):
+    """A program that bends vertices in place, or No."""
+    f = Bend()
+    f.trace, by_joints, todo = set(), {}, [()]
+    while todo:  # every way one vertex can go
+        turns = todo.pop()
+        m = BendRun(code, entry, 1, turns)
+        m.run()
+        f.trace |= set(m.trace)
+        found = {q: joints_of(v) for q, v in m.bent().items()}
+        if not found or len(m.turned) > 8 or len({tuple(sorted(j.items())) for _, _, j in found.values()}) != 1:
+            raise No('bends nothing, or not all by the same joints')
+        joints = next(iter(found.values()))[2]
+        if len(joints) in by_joints:
+            raise No('has two ways for as many joints')
+        by_joints[len(joints)] = joints, m.turned, found
+        todo += [(*m.turned[:i], not m.turned[i]) for i in range(len(turns), len(m.turned))]
+    f.joints = max(by_joints)
+    if sorted(by_joints) != list(range(1, f.joints + 1)) or f.joints > 4:
+        raise No('does not take its joints one by one')
+    order = []
+    for n in range(1, f.joints + 1):
+        new = [x for x in by_joints[n][0].items() if x not in order]
+        if len(new) != 1 or len(by_joints[n][0]) != n:
+            raise No('does not take its joints one by one')
+        order += new
+    full, found = by_joints[f.joints][1], by_joints[f.joints][2]
+
+    def places(found, first):
+        kinds = {is_place: (q, source) for q, (source, is_place, _) in found.items()}
+        if True not in kinds or len(kinds) != len(found):
+            raise No('bends no place, or several')
+        return kinds
+    kinds = places(found, 1)
+    f.to, f.place = (x - 1 for x in kinds[True])
+    f.normal_to, f.normal = (x - 1 for x in kinds[False]) if False in kinds else (None, None)
+    if len({base for _, (_, base) in order}) != 1:
+        raise No('has matrices in several places')
+    f.base = order[0][1][1]
+    record = min(x[2] for joint, (weight, _) in order for x in (joint, weight))
+    f.weights = record
+    f.weight = [(weight[2] - record) * 4 + weight[3] for _, (weight, _) in order]
+    f.index = [(joint[2] - record) * 4 + joint[3] for joint, _ in order]
+    # how far on the next vertex is
+    m = BendRun(code, entry, 2, full * 2)
+    m.run()
+    both = {q: joints_of(v) for q, v in m.bent().items()}
+    second = {q: v for q, v in both.items() if q not in found}
+    if len(second) != len(found):
+        raise No('does not go on by whole vertices')
+    f.stride = places(second, 1)[True][0] - kinds[True][0]
+    f.pace = min(x[2] for joint, (weight, _) in next(iter(second.values()))[2].items() for x in (joint, weight)) - record
+    used = [x for x in (f.to, f.place, f.normal, f.normal_to) if x is not None]
+    if f.stride <= max(used) or min(used) < 0 or f.pace * 4 <= max(f.weight + f.index) or (f.stride + f.pace) * 16 >= 2048:
+        raise No('has vertices that lie in one another')
+    for seed in range(24):
+        try_bend(code, entry, f, seed)
+    f.finals, f.moving = bend_finals(code, entry, f, [by_joints[n][1] for n in range(1, f.joints + 1)])
+    return f
+
+
+def try_bend(code, entry, f, seed):
+    """Random vertices through the program and through what bend_one() (wii/gs/vu_bend.hpp) does: the same numbers."""
+    rng = random.Random(seed)
+    count = (1, 2, 3, 5)[seed % 4]
+    floats = {}
+    word = lambda first, w: mk('in', 'T', first + w // 4, w % 4)
+    for v in range(count):
+        for w in f.weight:
+            floats[word(f.weights + v * f.pace, w)] = rng.choice((0.0, 1.0, rng.uniform(0.01, 1), rng.uniform(-1, -0.01)))
+        for l in range(3):  # (a place at the origin has weights too)
+            floats[mk('in', 'T', 1 + v * f.stride + f.place, l)] = 0.0 if rng.random() < 0.3 else rng.uniform(-50, 50)
+    env = Env(floats, {}, lambda: rng.uniform(-2, 2))
+    m = BendRun(code, entry, count, (), env)
+    m.run()
+    f.trace |= set(m.trace)
+    got = m.bent()
+    for v in range(count):
+        first = 1 + v * f.stride
+        for source, to, last in ((f.place, f.to, 4), (f.normal, f.normal_to, 3)):
+            if source is None:
+                continue
+            want = [0.0] * 3
+            for j, (w, i) in enumerate(zip(f.weight, f.index)):
+                much = env.number(word(f.weights + v * f.pace, w))
+                if j and much == 0.0:
+                    break
+                for l in range(3):
+                    for c in range(last):
+                        cell = mk('in', 'A?', mk('lo16', word(f.weights + v * f.pace, i)), (f.base + c) & 1023, l)
+                        want[l] += env.number(cell) * much * (1.0 if c == 3 else env.number(mk('in', 'T', first + source, c)))
+            have = got.pop(first + to, None) or [mk('in', 'T', first + to, l) for l in range(3)]
+            if any(abs(env.number(a) - b) > 1e-9 * max(1.0, abs(b)) for a, b in zip(have, want)):
+                raise No('bends its vertices some other way')
+    if got:
+        raise No('changes more than its vertices')
+
+
+def bend_finals(code, entry, f, turns):
+    global TOP
+
+    def leaves_them(top, count, turns):
+        global TOP
+        kept, TOP = TOP, top
+        try:
+            r = BendRun(code, entry, count, turns)
+            r.run()
+        finally:
+            TOP = kept
+        return r
+    full = turns[-1]
+    return left_by([leaves_them(TOP, 8, full * 8), leaves_them(TOP + 8, 8, full * 8), leaves_them(TOP, 8, full * 8), leaves_them(TOP, 16, full * 16),
+                    leaves_them(TOP + 8, 5, full * 5), *(leaves_them(TOP, 8, t * 8) for t in turns[:-1])])
+
+
+def bend_code(key, entry, code, f):
+    """The C++ of a program that bends vertices, and its row of the table."""
+    after = Writer(fixed_leaf, 'a')
+    ends, junk = register_lines(after, f.finals, f.moving)
+    four = lambda words: '{' + ', '.join(f'{x}u' for x in (words + [0] * 4)[:4]) + '}'
+    or_none = lambda x: 'kBack' if x is None else f'{x}u'
+    ranges = spans(f.trace, 4)
+    lines = [f'constexpr Place kPlace{key}_bend = {{"{key}", "bend", {{{f.to * 4}u, {f.to * 4 + 1}u, {f.to * 4 + 2}u}}}};',
+             f'constexpr Bend kBend{key} = {{.stride = {f.stride}u, .pace = {f.pace}u, .place = {f.place}u, .normal = {or_none(f.normal)}, .to = {f.to}u, '
+             f'.normal_to = {or_none(f.normal_to)}, .weights = {f.weights}u, .joints = {f.joints}u, .weight = {four(f.weight)}, .index = {four(f.index)}, .base = {f.base}u}};',
+             f'void strip_{key}(Vu0Regs &r, std::uint8_t *mem) {{', '    const ps2::vu::ProgramFn translated = ps2::vu::native_fallback();',
+             '    enter(r);', '    struct { Word count; } d;', '    const Word top = r.vi[1] - 1u, out = 0u;', '    (void)out;',
+             '    d.count = mem_w(mem, top, 3) & 0xFFFFu;', *('    ' + x for x in after.lines),
+             '    const auto after = [&] {', *('        ' + x for x in ends), '    };', '    const auto junk = [&] {', *('        ' + x for x in junk), '    };',
+             f'    if (r.vi[1] != 0u && bend<kBend{key}>(r, mem, top, d.count, kPlace{key}_bend, after, junk)) return;', '    translated(r, mem);', '}']
+    row = f'    {{0x{entry:04X}u, 0x{body_hash(code, ranges):08X}u, {{' + ', '.join(f'{{0x{p:04X}u, 0x{n:X}u}}' for p, n in ranges) + f'}}, strip_{key}}},'
+    return lines, [row]
+
+
 def program(job):
     """A program's code (its lines, its row of the table) and what there is to say of it."""
     global TOP, OUT
@@ -915,7 +1169,15 @@ def program(job):
         pcs |= f.trace
         places.append(f'constexpr Place kPlace{name} = {{"{key}", "{way}", {{' + ', '.join(f'{(x[2] - 1 - f.vertex * f.stride) * 4 + x[3]}u' for x in f.place) + '}};')
     if not places:
-        return [], [], said
+        # (one that kicks nothing may bend the vertices another one draws)
+        TOP, OUT = 400, 700
+        try:
+            if taken or keep is not None and f'{key} bend' not in keep:
+                return [], [], said
+            lines, row = bend_code(key, entry, code, bend_of(code, entry))
+            return lines, row, f'{key} {entry:04X}: bends vertices'
+        except No as why:
+            return [], [], said + f'\n    bends nothing: {why}'
     ranges = spans(pcs, 4)
     lines = places + [f'void strip_{key}(Vu0Regs &r, std::uint8_t *mem) {{', '    const ps2::vu::ProgramFn translated = ps2::vu::native_fallback();',
                       '    enter(r);', '    const std::uint32_t top = ' + ('r.vi[1], out = r.vi[2];' if CALLED else 'ps2::vu::top(), out = ' + (f'top + {OUT_FROM[1]}u;' if OUT_FROM[0] == 'top' else f'{OUT}u;'))] + ['    ' + x for x in blocks] + ['    translated(r, mem);', '}']
@@ -924,7 +1186,7 @@ def program(job):
 
 
 HEAD = '''// Made by wii/tools/vu_strips.py from the game's vector programs: strips whose vertices GX moves and lights.
-#include "gs/vu_strips.hpp"
+#include "gs/vu_bend.hpp"
 
 namespace gen {
 namespace {
@@ -965,7 +1227,7 @@ def main():
             a.out.write_text(text)
     else:
         a.out.unlink(missing_ok=True)
-    print(f'vu_strips.py: {len(table)} of {len(images)} vector programs draw strips that GX can move itself')
+    print(f'vu_strips.py: {len(table)} of {len(images)} vector programs draw strips that GX can move itself, or bend vertices')
     return 0
 
 
