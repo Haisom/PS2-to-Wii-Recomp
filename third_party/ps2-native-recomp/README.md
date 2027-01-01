@@ -23,6 +23,10 @@ upstream ancestor, `9523732`. It brings:
   GS backend that transforms and lights vertices itself (`gs/gpu/gpu.hpp`), a decoder
   for Sony's libmpeg 3.0 streams (`ipu/mpeg_native.inc`).
 
+Also changed here, each credited in [the notices](../../THIRD_PARTY_NOTICES.md): the software GS's row-wise paths
+(`runtime/src/gs/raster.cpp`) and the sound chip's recorder (`runtime/src/iop/spu2_trace.hpp`) from WiiLibs, and the exact
+square roots (`runtime/include/ps2/root.hpp`) from xi-on-anything.
+
 Where both sides had changed the same code, the byte-order layer above is used and the
 newer upstream behavior is kept. Translating code while a game runs on a desktop is not
 kept up here: builds define `PS2_NO_LIVE` or `PS2WII_STATIC_ONLY`.

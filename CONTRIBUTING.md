@@ -15,6 +15,8 @@ The [glossary](https://github.com/Haisom/PS2-to-Wii-Recomp/wiki/Glossary) explai
 - Do not commit game images, BIOS, NAND, extracted game data, generated game-specific C++ or binaries, save files, screenshots, or logs containing proprietary data.
 - Keep user-provided inputs and conversion outputs outside the repository.
 - Preserve third-party notices and identify new dependencies and their licenses.
+- For copied or adapted work, cite the original authors, exact source revision, license and affected files. Describe what changed. Identify research references separately. Disclose uncertain origins, including agent-suggested code, before requesting a merge.
+- Follow the [license and distribution checklist](licenses/README.md) for imports, dependencies, artwork or package changes. Run `python3 -B tools/check_licenses.py` after staging new files.
 - Distinguish static translation, successful compilation, Wii-target boot, and playable conversion. Report exactly what was checked.
 - Do not claim graphics or frame-rate improvements without measurements.
 - Converter interface text must be localizable. Do not place translations or game-provided text in conversion inputs or generated game data.

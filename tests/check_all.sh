@@ -18,6 +18,7 @@ check powerpc bash tests/check_powerpc.sh
 check runtime-suite bash tests/check_runtime.sh
 check processor bash tests/check_ee.sh
 check vector-code bash tests/check_vu.sh
+check sd-cache bash tests/check_sd_cache.sh
 check wii-link bash tests/check_wii_link.sh
 check wii-port bash tests/check_wii_port.sh
 status=0

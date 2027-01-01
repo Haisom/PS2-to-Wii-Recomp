@@ -22,11 +22,11 @@ if(WL_PLATFORM STREQUAL "wii")
     # thread_wii.c's constructor sets GQR6 and GQR7 once (platform.h, WL_GQR6_U8): -u keeps it in every program.
     target_link_options(wl_platform INTERFACE "LINKER:-u,wl_platform_wii_gqr_init")
 else()
-    find_package(Threads REQUIRED)
     target_sources(wl_platform PRIVATE
         host/audio_host.c host/backtrace_host.c host/fs_host.c host/gx_host.c host/gx_direct_host.c host/gx_record_host.c host/gx_fifo_check_host.c host/gx_vcache_model_host.c host/gx_target_host.c host/heap_host.c host/hwcount_host.c host/input_host.c host/mem_host.c host/net_host.c host/profile_host.c host/stop_host.c
         host/random_host.c host/system_host.c host/tev_host.c host/thread_host.c)
-    target_link_libraries(wl_platform PUBLIC Threads::Threads)
+    target_compile_options(wl_platform PUBLIC -pthread)
+    target_link_libraries(wl_platform PUBLIC -pthread)
     # host/heap_host.c replaces malloc for the census's cap, which a static link cannot do
     if(CMAKE_EXE_LINKER_FLAGS MATCHES "-static" OR CMAKE_EXE_LINKER_FLAGS_INIT MATCHES "-static")
         set_source_files_properties(host/heap_host.c PROPERTIES COMPILE_DEFINITIONS WL_HEAP_HOST_STATIC=1)

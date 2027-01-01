@@ -262,7 +262,8 @@ function(ps2_add_title name)
     if(_wii)
         target_sources(ps2wii${_s} PRIVATE ${PS2_WII_DIR}/host/hostcost_wii.S)  # (--host-cost)
         target_sources(ps2wii${_s} PRIVATE ${PS2_WII_DIR}/host/arena_wii.c)  # (MEM2's heap bounds)
-        target_sources(ps2wii${_s} PRIVATE ${PS2_WII_DIR}/wl/platform/wii/dvm_cache_fix.c)  # (the SD card's cache, before libfat's)
+        target_sources(ps2wii${_s} PRIVATE ${PS2_WII_DIR}/wl/platform/wii/sd_cache_split.c)  # (around libfat's cache of the SD card)
+        target_link_options(ps2wii${_s} PRIVATE "LINKER:--wrap=dvmDiscCacheCreate")
         if(PS2_SPANS)
             target_compile_definitions(ps2wii${_s} PRIVATE PS2_SPANS=1)
         endif()
@@ -307,11 +308,11 @@ function(ps2_add_title name)
         # The app as the Homebrew Channel reads it, in a zip to unpack onto the card: apps/<title>/ with the loader as
         # boot.dol, the runner as program.dol, meta.xml and an icon drawn here. Not made by a plain build: it holds the
         # game's translated code, so it is for its maker's own console.
-        find_package(Python3 COMPONENTS Interpreter)
-        if(Python3_FOUND)
+        find_program(PS2_PYTHON NAMES python3 python)
+        if(PS2_PYTHON)
             string(REPLACE "ps2wii_loader" "app" _app ps2wii_loader${_s})
             add_custom_target(ps2wii_app${_s}
-                COMMAND ${Python3_EXECUTABLE} ${PS2_WII_DIR}/tools/wii_package.py --dol ${CMAKE_BINARY_DIR}/ps2wii_loader${_s}.dol
+                COMMAND ${PS2_PYTHON} ${PS2_WII_DIR}/tools/wii_package.py --dol ${CMAKE_BINARY_DIR}/ps2wii_loader${_s}.dol
                     --extra ${CMAKE_BINARY_DIR}/ps2wii${_s}.dol:program.dol --app-dir ${_sd} --name ${_sd}
                     --short-description "A PS2 game recompiled for the Wii"
                     --output ${CMAKE_BINARY_DIR}/${_app}.zip

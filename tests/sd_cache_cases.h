@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: MIT
-// libdvm's disc cache (dvmDiscCacheCreate: wii/wl/platform/wii/dvm_cache_fix.c in every Wii program here, libfat.a's
-// dvm_cache.o otherwise) over a disc in memory, no card: eight cases of transfers that libdvm 2.1.0's cache gets
-// wrong, deterministically. From xi-on-anything. Each passes against the fixed cache and fails against libdvm 2.1.0's
-// logic (DVM_CACHE_UPSTREAM_BUG) and against libfat.a's own object in devkitPro's image of 2026-11-02, run under QEMU.
+// The SD card's cache over a disc in memory, no card: eight cases of transfers that libdvm 2.1.0's cache gets wrong every
+// time. From xi-on-anything. Each fails on libfat.a's own object from devkitPro's image, and passes with
+// wii/wl/platform/wii/sd_cache_split.c around it (tests/check_sd_cache.sh).
 //
 // The bug: one transfer that misses on a part page and then reaches the next page, which the cache holds, takes
 // that page as not cached: reloads it from the card into a second entry (a part page) or goes around it to the card
@@ -11,7 +10,7 @@
 //
 // The includer gives DvmDisc, DvmDiscIface, sec_t and dvmDiscCacheCreate (<dvm.h>, or the host's stand-in) and may
 // define, before including it:
-//   DC_CHECK(name, ok, detail)       one case's result (default: wlt_check, tests/platform/check.h);
+//   DC_CHECK(name, ok, detail)       one case's result;
 //   DC_ON_OPEN(pages)                a cache of `pages` pages was made over a fresh disc;
 //   DC_ON_IO(write, s, n, aligned)   the test called the cache: `n` sectors at `s`;
 //   DC_ON_DISC(write, n)             the cache called the disc: `n` sectors;
@@ -26,10 +25,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#ifndef DC_CHECK
-#include "tests/platform/check.h"
-#define DC_CHECK(name, ok, detail) wlt_check((name), (ok), (detail))
-#endif
 #ifndef DC_ON_OPEN
 #define DC_ON_OPEN(pages) ((void)(pages))
 #endif

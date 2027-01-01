@@ -198,11 +198,3 @@ set_tests_properties(bench_memfast_runs PROPERTIES LABELS "unit;be")
 # gxmat: the projection's shadow in place and the display lists' recorders a store a store (gx_shadow.h,
 # gx_direct_list_words.c): the old ways' answers and bytes.
 wl_add_test(test_platform_gxmat SOURCES test_platform_gxmat.c LIBS wl_platform LABELS unit be)
-
-# The SD card's cache, libdvm's with a fix for transfers across two of its pages (wii/dvm_cache_fix.c), over a disc in memory:
-# as the Wii programs link it, and as libfat.a has it.
-foreach(v "" _bug)
-    wl_add_test(test_dvm_cache${v} SOURCES test_dvm_cache.c ${WII_DIR}/wl/platform/wii/dvm_cache_fix.c)
-    target_include_directories(test_dvm_cache${v} BEFORE PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/dvm_stub)
-endforeach()
-target_compile_definitions(test_dvm_cache_bug PRIVATE DVM_CACHE_UPSTREAM_BUG)

@@ -1,0 +1,159 @@
+{
+  "vendor_sha256": "df2558dc1aea654ef74b3c68e58bf38dc49c98c0745d320ee68ff0c5999cdd3a",
+  "logo_sha256": "c3f2ba0b3c9c9413a6689f0c9e351cb85f40c14553ab60768f16dc518cc275fd",
+  "notices": {
+    "project": {
+      "license": "MIT",
+      "authors": [
+        "PS2-to-Wii-Recomp contributors"
+      ],
+      "source": "https://github.com/Haisom/PS2-to-Wii-Recomp",
+      "path": "LICENSE",
+      "sha256": "02f3391885957a779675e0f8d77bf990e50c00c4fc30d3a696f638fd2fdee201"
+    },
+    "recompiler": {
+      "license": "MIT",
+      "authors": [
+        "Samir Nuri",
+        "exoteric33"
+      ],
+      "source": "https://github.com/exoteric33/ps2-native-recomp/blob/cb5c2b671507423ec44ca6cdd18a3a70e9ee193f/LICENSE",
+      "path": "third_party/ps2-native-recomp/LICENSE",
+      "sha256": "e1b41e544ac8e9b4812ef77e558815cb8251129b5b4473fa202cbcad18fe39bb"
+    },
+    "play": {
+      "license": "BSD-2-Clause",
+      "authors": [
+        "Jean-Philip Desjardins"
+      ],
+      "source": "https://github.com/jpd002/Play-",
+      "path": "third_party/ps2-native-recomp/runtime/src/ipu/NOTICE",
+      "sha256": "c28fe8a0d0b9a3d55339e793129ec1dce9f912454afdbd9420f5d692e0c7d22b"
+    },
+    "puff": {
+      "license": "Zlib",
+      "authors": [
+        "Mark Adler"
+      ],
+      "source": "https://github.com/madler/zlib/blob/v1.3.1/contrib/puff/puff.h",
+      "path": "third_party/ps2-native-recomp/runtime/src/gs/gpu/gpu.cpp",
+      "sha256": "cc624ddb09d1528b053ae8e78307c1146c6ea8a30bf319a2b4cee18a66e46b58"
+    },
+    "libogc": {
+      "license": "Zlib AND BSD-2-Clause",
+      "authors": [
+        "Michael Wiedenbauer",
+        "Dave Murphy",
+        "On-Line Applications Research Corporation",
+        "Eric Valette"
+      ],
+      "source": "https://github.com/devkitPro/libogc/blob/v3.2.1/LICENSE",
+      "path": "licenses/notices/libogc.txt",
+      "sha256": "386b57f32d87ed0c3a04ef54ad8a43c8b307d6a72ce5339fdce1c2957640c29c"
+    },
+    "wiiuse": {
+      "license": "LicenseRef-Wiiuse-libogc-section-18",
+      "authors": [
+        "Michael Laforest",
+        "devkitPro"
+      ],
+      "source": "https://github.com/devkitPro/libogc/blob/v3.2.1/wiiuse/license_libogc.txt",
+      "path": "licenses/notices/wiiuse.txt",
+      "sha256": "c2d57113b7e3df8ea52c5fc96541a2b50d4e7bbba3ad16aeac376fb6b6479183"
+    },
+    "wpad": {
+      "license": "Zlib",
+      "authors": [
+        "Michael Wiedenbauer",
+        "Dave Murphy",
+        "Hector Martin",
+        "Zarithya"
+      ],
+      "source": "https://github.com/devkitPro/libogc/blob/v3.2.1/wiiuse/wpad.c",
+      "path": "licenses/notices/wpad.txt",
+      "sha256": "ff6e54d07943fbdccc7b2a24fb92bd691db6f4d94ef3cffc7b049faeec95a393"
+    },
+    "libdvm": {
+      "license": "ZPL-2.1",
+      "authors": [
+        "fincs",
+        "devkitPro"
+      ],
+      "source": "https://github.com/devkitPro/libdvm/blob/v2.1.0/COPYING",
+      "path": "licenses/notices/libdvm.txt",
+      "sha256": "2654bb3c46f783933838e01d295b34b7fc3701b3d598414e48fb60ee8775923d"
+    },
+    "fatfs": {
+      "license": "LicenseRef-FatFs",
+      "authors": [
+        "ChaN"
+      ],
+      "source": "https://github.com/devkitPro/fatfs-mod/blob/v0.15.3/source/ff.h",
+      "path": "licenses/notices/fatfs.txt",
+      "sha256": "ca30f11e0dc391a7e7ac092b57342659c89e287339035a13c89aedd47da47325"
+    },
+    "wiilibs": {
+      "license": "MIT",
+      "authors": [
+        "wize-logic"
+      ],
+      "source": "https://github.com/wize-logic/WiiLibs/tree/902a6477ab9fe1c8868fd5ee3a32ba8da8435210",
+      "path": "wii/wl/LICENSE",
+      "sha256": "34cfff44b92255108354af4b0e0e1cea3b3fd1c56df57dad2cc21784ad5fd2fb"
+    },
+    "greatest": {
+      "license": "ISC",
+      "authors": [
+        "Scott Vokes"
+      ],
+      "source": "https://github.com/silentbicycle/greatest",
+      "path": "tests/modules/greatest/LICENSE",
+      "sha256": "98a91cee50890ad55ea369d00932a0aecf31610ad6ae07468d451508e54f3553"
+    },
+    "xi-on-anything": {
+      "license": "MIT",
+      "authors": [
+        "Joshua Tyree",
+        "wize-logic"
+      ],
+      "source": "https://github.com/ff-on-anything/xi-on-anything",
+      "path": "licenses/notices/xi-on-anything.txt",
+      "sha256": "1960385ef7ef42c7af3bf65b61cce36554c872298f7b6bc45a1fdc643848b20d"
+    }
+  },
+  "wii_libs": [
+    "-lfat",
+    "-lwiiuse",
+    "-lbte",
+    "-laesnd",
+    "-logc",
+    "-lm"
+  ],
+  "requirements": {
+    "tools/requirements-mcp.txt": {
+      "mcp==1.30.0": {
+        "license": "MIT",
+        "authors": [
+          "Anthropic, PBC"
+        ],
+        "source": "https://github.com/modelcontextprotocol/python-sdk/blob/v1.30.0/LICENSE"
+      }
+    }
+  },
+  "actions": {
+    "actions/checkout": {
+      "license": "MIT",
+      "authors": [
+        "GitHub, Inc."
+      ],
+      "source": "https://github.com/actions/checkout"
+    },
+    "actions/dependency-review-action": {
+      "license": "MIT",
+      "authors": [
+        "GitHub, Inc."
+      ],
+      "source": "https://github.com/actions/dependency-review-action"
+    }
+  }
+}

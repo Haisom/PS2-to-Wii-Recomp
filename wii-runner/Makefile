@@ -160,8 +160,8 @@ ifeq ($(strip $(PS2WII_IOP_GENERATED)),)
 RUNNER_SOURCES += $(ROOT)/wii-runner/iop_aot_stub.cpp
 endif
 RUNNER_OBJECTS := $(patsubst $(ROOT)/%.cpp,$(BUILD_DIR)/%.o,$(RUNNER_SOURCES))
-# The SD card's cache with a fix for lost writes, in place of libfat.a's (the file says which).
-RUNNER_OBJECTS += $(BUILD_DIR)/wii/wl/platform/wii/dvm_cache_fix.o
+# Around libfat's cache of the SD card, which loses writes without it (the file says how).
+RUNNER_OBJECTS += $(BUILD_DIR)/wii/wl/platform/wii/sd_cache_split.o
 
 ifeq ($(CODE_OVERLAYS),1)
 GAME_OBJECTS := $(wildcard $(PS2WII_GAME_OBJECTS)/unit_*.o) $(PS2WII_GAME_OBJECTS)/table.o
@@ -255,7 +255,7 @@ $(OBJECTS_RESPONSE): $(OBJECTS)
 
 $(TARGET).elf: $(OBJECTS_RESPONSE)
 	@mkdir -p $(dir $@)
-	$(CXX) $(MACHDEP) @$(OBJECTS_RESPONSE) $(if $(filter 1,$(CODE_OVERLAYS)),@$(OVERLAY_KEEP_FILE),) -Wl,--gc-sections -Wl,-Map,$(TARGET).map -L$(LIBOGC_LIB) $(WII_LIBS) -o $@
+	$(CXX) $(MACHDEP) @$(OBJECTS_RESPONSE) $(if $(filter 1,$(CODE_OVERLAYS)),@$(OVERLAY_KEEP_FILE),) -Wl,--gc-sections -Wl,--wrap=dvmDiscCacheCreate -Wl,-Map,$(TARGET).map -L$(LIBOGC_LIB) $(WII_LIBS) -o $@
 
 $(TARGET).dol: $(ROOT)/wii-runner/package_dol.py
 
