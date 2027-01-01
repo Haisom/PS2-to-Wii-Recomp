@@ -13,6 +13,7 @@
 
 #include "ps2/memory.hpp"
 #include "ps2/system.hpp"
+#include "ps2/root.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -2331,6 +2332,14 @@ bool init(Mode m) {
         // PS2_GX_XF_SAFE=1: the transform unit's flush strip before the first primitive after any raster state, not
         // only after a copy or a token (wl/platform/gx_direct.h, wl_gx_direct_set_xf_flush_safe)
         if (const char *const safe = std::getenv("PS2_GX_XF_SAFE")) wl_gx_direct_set_xf_flush_safe(safe[0] == '1');
+        // PS2_GX_TEV_SYNC: what goes ahead of a TEV colour register's load (wl/platform/tev.h, wl_tev_set_regsync): 1, the
+        // default here, a pixel sync, without which a console gave some pixels in flight the wrong colour; 2 waits for
+        // all of them; 0 nothing.
+        const char *const tev_sync = std::getenv("PS2_GX_TEV_SYNC");
+        wl_tev_set_regsync(tev_sync && *tev_sync ? std::atoi(tev_sync) : 1);
+        // PS2_GX_RULES=1: every command read back out of the FIFO and out of the display lists it calls, and held
+        // against the rules a console's GX has (wl/platform/gx_rules.h); a list written over while in use is named too
+        if (const char *const rules = std::getenv("PS2_GX_RULES")) wl_gx_direct_rules(rules[0] == '1');
         // PS2_GX_BISECT=<name>[,<name>...]: the layer's switches for finding on a console what hangs its GPU
         // (wl/platform/gx_direct.h, WlGxBisect), by their names there; all off without it.
         if (const char *const names = std::getenv("PS2_GX_BISECT")) {
@@ -2986,7 +2995,7 @@ bool strip_transform(const gs::StripTransform &t, const gs::StripSpace &space) {
             for (int i = 0; i < 3; ++i) {
                 // (GX's direction is of unit length: the row's length goes into the colour)
                 const float *const row = t.light[i];
-                const float length = std::sqrt(row[0] * row[0] + row[1] * row[1] + row[2] * row[2]);
+                const float length = ps2::root(row[0] * row[0] + row[1] * row[1] + row[2] * row[2]);
                 float *const direction = i == 0 ? l.direction[0] : l.extra_direction[i - 1];
                 std::uint8_t *const colour = i == 0 ? l.color[0] : l.extra_color[i - 1];
                 direction[2] = 1.0f;

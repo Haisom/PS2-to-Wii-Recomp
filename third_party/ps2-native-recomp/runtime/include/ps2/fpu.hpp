@@ -5,6 +5,8 @@
 #include <cstdint>
 #include <utility>
 
+#include "ps2/root.hpp"
+
 namespace ps2::fp {
 
 inline constexpr std::uint32_t kSign = 0x80000000u;
@@ -192,7 +194,7 @@ inline std::uint32_t sqrt(std::uint32_t a) {
 #ifdef PS2_FAST_FP
     return fast::settled_u(fast::f(a) * fast::rsqrt_positive(fast::f(a)));
 #endif
-    return from_double(std::sqrt(to_double(a)));
+    return from_double(ps2::root(to_double(a)));
 }
 
 inline Result rsqrt(std::uint32_t a, std::uint32_t b) {
@@ -203,7 +205,7 @@ inline Result rsqrt(std::uint32_t a, std::uint32_t b) {
 #ifdef PS2_FAST_FP
     return {fast::settled_u(fast::f(a) * fast::rsqrt_positive(fast::f(b))), false};
 #endif
-    return {from_double(to_double(a) / std::sqrt(to_double(b))), false};
+    return {from_double(to_double(a) / ps2::root(to_double(b))), false};
 }
 
 PS2_FP_INLINE std::int32_t key(std::uint32_t x) {
@@ -492,7 +494,7 @@ inline std::uint32_t sqrt(std::uint32_t &fcr, std::uint32_t x) {
     const int e = static_cast<int>(exponent(x)) - 127;
     const std::uint64_t n = static_cast<std::uint64_t>(mantissa(x)) << ((e & 1) ? 24 : 23);
     int re = e >> 1;
-    std::uint64_t r = static_cast<std::uint64_t>(std::sqrt(static_cast<double>(n)));
+    std::uint64_t r = static_cast<std::uint64_t>(ps2::root(static_cast<double>(n)));
     while (r * r > n) --r;
     while ((r + 1) * (r + 1) <= n) ++r;
     if (n - r * r > r) ++r;

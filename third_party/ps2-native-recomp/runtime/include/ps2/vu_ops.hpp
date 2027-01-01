@@ -1319,7 +1319,7 @@ inline std::uint32_t efu_reciprocal(std::uint32_t x) {
 inline std::uint32_t efu_root(std::uint32_t x) {
     x = fp::flush(x) & fp::kAbs;
     if (!x) return 0u;
-    const double root = std::sqrt(fp::to_double(x));
+    const double root = ps2::root(fp::to_double(x));
     return (fp::exponent(x) & 1u) ? efu_nearest(root) : fp::from_double(root);
 }
 
