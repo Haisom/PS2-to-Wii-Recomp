@@ -1,5 +1,7 @@
 #include "gif.hpp"
 
+#include "ps2/system.hpp"
+
 #include "gs.hpp"
 #include "queue.hpp"
 #include "../vif.hpp"
@@ -30,16 +32,22 @@ struct Path {
     bool eop = false;
     bool address_data = false;
 };
+inline void state_swap(Path &v) { ps2::state::swap_fields(v.nloop, v.loop, v.nreg, v.reg, v.flg, v.regs); }
 
 Path g_paths[4];
 std::uint32_t g_stat = 0;
 std::uint64_t g_tags[4][4];
 
+// `vu_words`: the packet lies in VU1's data memory, whose words are in the host's order (cpu.hpp, kVuMemNative): PATH1.
 template <typename Sink>
-void walk(Path &p, const std::uint8_t *data, std::uint32_t qwc, Sink &sink) {
+void walk(Path &p, const std::uint8_t *data, std::uint32_t qwc, Sink &sink, bool vu_words = false) {
+    const auto get = [vu_words](Reg128 &q, const std::uint8_t *at) {
+        if (vu_words) vu_load128(q, at);
+        else load128(q, at);
+    };
     for (std::uint32_t i = 0; i < qwc; ++i) {
         Reg128 q;
-        std::memcpy(&q, data + static_cast<std::size_t>(i) * 16, 16);
+        get(q, data + static_cast<std::size_t>(i) * 16);
         if (!p.active) {
             p.nloop = static_cast<std::uint32_t>(q.d[0]) & 0x7FFFu;
             p.eop = (q.d[0] >> 15) & 1u;
@@ -57,6 +65,32 @@ void walk(Path &p, const std::uint8_t *data, std::uint32_t qwc, Sink &sink) {
         case 0: {
             // PACKED data is nearly all of a draw: take the qwords one after another with the loop counters in registers (the sink is a call
             // the compiler cannot see into, so with `p` in memory it would load and store them for every qword) and write them back at the end.
+            // whole vertices of the usual textured strip (ST, RGBAQ, XYZF2) go to the sink in one go when it has a way for them
+            if (p.reg == 0 && p.nreg == 3 && (p.regs & 0xFFFu) == 0x412u) {
+                const std::uint32_t whole = std::min(p.nloop - p.loop, (qwc - i) / 3u);
+                if (whole && sink.strip(data + static_cast<std::size_t>(i) * 16, whole, vu_words)) {
+                    p.loop += whole;
+                    i += whole * 3u - 1u;
+                    if (p.loop >= p.nloop) p.active = false;
+                    break;
+                }
+            }
+            // a tag of A+D quadwords alone (a game that sends every register by its address, StarBlade's way): each
+            // straight to its register
+            if constexpr (requires(Sink &k, const Reg128 &r) { k.ad(r); }) {
+                if (p.nreg == 1 && (p.regs & 0xFu) == 0xEu) {
+                    const std::uint32_t n = std::min(p.nloop - p.loop, qwc - i);
+                    sink.ad(q);
+                    for (std::uint32_t k = 1; k < n; ++k) {
+                        get(q, data + static_cast<std::size_t>(i + k) * 16);
+                        sink.ad(q);
+                    }
+                    p.loop += n;
+                    i += n - 1u;
+                    if (p.loop >= p.nloop) p.active = false;
+                    break;
+                }
+            }
             std::uint32_t reg = p.reg, loop = p.loop;
             const std::uint32_t nreg = p.nreg, nloop = p.nloop;
             const std::uint64_t regs = p.regs;
@@ -64,7 +98,7 @@ void walk(Path &p, const std::uint8_t *data, std::uint32_t qwc, Sink &sink) {
                 // the rest of this tag's data, or of this message, in one call (gs::write_packed_run)
                 const std::uint64_t left = static_cast<std::uint64_t>(nloop - loop) * nreg - reg;
                 const std::uint32_t n = static_cast<std::uint32_t>(std::min<std::uint64_t>(left, qwc - i));
-                sink.packed_run(data + static_cast<std::size_t>(i) * 16, n, regs, nreg, reg);
+                sink.packed_run(data + static_cast<std::size_t>(i) * 16, n, regs, nreg, reg, vu_words);
                 const std::uint64_t done = static_cast<std::uint64_t>(loop) * nreg + reg + n;
                 p.loop = static_cast<std::uint32_t>(done / nreg);
                 p.reg = static_cast<std::uint32_t>(done % nreg);
@@ -83,13 +117,27 @@ void walk(Path &p, const std::uint8_t *data, std::uint32_t qwc, Sink &sink) {
                 }
                 if (i + 1 >= qwc) break;
                 ++i;
-                std::memcpy(&q, data + static_cast<std::size_t>(i) * 16, 16);
+                get(q, data + static_cast<std::size_t>(i) * 16);
             }
             p.reg = reg;
             p.loop = loop;
             break;
         }
         case 1:
+            // Vertices of draws that the sink says are not seen (gs.hpp, set_unseen_buffers): the tag's loops passed
+            // over whole, but for its last few, which leave the registers and the vertex queue as all of them would
+            // (a multiple of six loops: whole points, lines, sprites and triangles).
+            if constexpr (requires(Sink &k, const Path &r) { k.unseen(r); }) {
+                if (p.reg == 0 && !(p.nreg & 1u) && p.nloop - p.loop > 6u && sink.unseen(p)) {
+                    const std::uint32_t per = p.nreg / 2u;
+                    const std::uint32_t skip = (std::min(p.nloop - p.loop - 1u, (qwc - i) / per) / 6u) * 6u;
+                    if (skip) {
+                        p.loop += skip;
+                        i += skip * per - 1u;
+                        break;
+                    }
+                }
+            }
             for (int half = 0; half < 2 && p.active; ++half) {
                 sink.reglist(static_cast<std::uint32_t>(p.regs >> (p.reg * 4)) & 0xFu, q.d[half]);
                 if (++p.reg >= p.nreg) {
@@ -130,7 +178,8 @@ Odd g_missing[4], g_runaway[4];
 std::uint64_t g_last_tag[4][2];
 
 // The GS registers by address (GS manual, register list; 0x7F is the address ps2sdk writes as a NOP).
-constexpr std::uint64_t kRegsLow = 0xA8F000041FF037FFull, kRegsHigh = 0x80000007001FFFFFull;
+// (and 0x70, gs::kHostUpload, a port's own)
+constexpr std::uint64_t kRegsLow = 0xA8F000041FF037FFull, kRegsHigh = 0x80010007001FFFFFull;
 bool exists(std::uint32_t reg) { return reg < 64 ? ((kRegsLow >> reg) & 1u) : reg < 128 && ((kRegsHigh >> (reg - 64)) & 1u); }
 
 // The first of each is also printed at once: a run that freezes later never reaches stats().
@@ -160,6 +209,11 @@ struct GsSink {
         gs::g_state.q = 1.0f;
         if (((q.d[0] >> 46) & 1u) && p.flg == 0) gs::write(0x00, (q.d[0] >> 47) & 0x7FFu);
     }
+    bool strip(const std::uint8_t *data, std::uint32_t vertices, bool vu_words) { return gs::write_strip(data, vertices, vu_words); }
+    void ad(const Reg128 &q) {
+        if (!exists(static_cast<std::uint32_t>(q.d[1]) & 0xFFu)) [[unlikely]] note(g_missing[path], path, static_cast<std::uint32_t>(q.d[1]) & 0xFFu, 'a', 0);
+        gs::write_ad(q);
+    }
     void packed(std::uint32_t reg, const Reg128 &q) {
         // 0xB is the one PACKED descriptor the GS manual leaves reserved; 0xE is A+D, whose address byte must name a register.
         if ((reg == 0xEu && !exists(static_cast<std::uint32_t>(q.d[1]) & 0xFFu)) || reg == 0xBu) [[unlikely]]
@@ -175,14 +229,23 @@ struct GsSink {
         }
         return true;
     }
-    void packed_run(const std::uint8_t *data, std::uint32_t count, std::uint64_t regs, std::uint32_t nreg, std::uint32_t reg) {
-        gs::write_packed_run(data, count, regs, nreg, reg);
+    void packed_run(const std::uint8_t *data, std::uint32_t count, std::uint64_t regs, std::uint32_t nreg, std::uint32_t reg, bool vu_words) {
+        gs::write_packed_run(data, count, regs, nreg, reg, vu_words);
     }
     void reglist(std::uint32_t reg, std::uint64_t value) {
         if (reg == 0xBu || reg == 0xEu) [[unlikely]] note(g_missing[path], path, reg, 'r', 0);
         gs::write(reg, value);
     }
     void image(const std::uint8_t *data, std::uint32_t qwords) { gs::write_image(data, qwords); }
+    // (a tag of nothing but vertices' registers, RGBAQ, ST, UV, XYZ and FOG, drawn into a buffer the title leaves out)
+    bool unseen(const Path &p) {
+        if (!gs::draws_unseen()) return false;
+        for (std::uint32_t k = 0; k < p.nreg; ++k) {
+            const std::uint32_t reg = static_cast<std::uint32_t>(p.regs >> (k * 4)) & 0xFu;
+            if (!((0x343Eu >> reg) & 1u)) return false;
+        }
+        return true;
+    }
 };
 
 // PATH1's SIGNAL, FINISH and LABEL (gif.hpp): found by the thread that runs VU1 (the emulation thread or the vector thread), kept here
@@ -209,11 +272,13 @@ void keep_path1(std::uint32_t reg, std::uint64_t value) {
 // as before). FRAME_1/2 (0x4C/0x4D) go where SIGNAL goes, in console time like it: the picture pace's second sign of a new picture
 // (gs::frame_set, ps2/pace.hpp into_shown). PATH1's are kept with the others, so the emulation thread compares them with the shown buffer.
 void scan(Path &p, const std::uint8_t *data, std::uint32_t qwc, bool path1 = false, int path = 0) {
+    const bool vu_words = path1 && kVuMemNative;  // (as walk(): the packet lies in VU1's data memory)
     std::uint32_t i = 0;
     while (i < qwc) {
         Reg128 q;
         if (!p.active) {
-            std::memcpy(&q, data + static_cast<std::size_t>(i) * 16, 16);
+            if (vu_words) vu_load128(q, data + static_cast<std::size_t>(i) * 16);
+            else load128(q, data + static_cast<std::size_t>(i) * 16);
             p.nloop = static_cast<std::uint32_t>(q.d[0]) & 0x7FFFu;
             p.flg = static_cast<std::uint32_t>(q.d[0] >> 58) & 3u;
             p.nreg = static_cast<std::uint32_t>(q.d[0] >> 60) & 0xFu;
@@ -231,16 +296,17 @@ void scan(Path &p, const std::uint8_t *data, std::uint32_t qwc, bool path1 = fal
         if (p.flg == 0 && p.address_data) {
             for (; i < qwc && p.active; ++i) {
                 const std::uint8_t *at = data + static_cast<std::size_t>(i) * 16;
-                if (((p.regs >> (p.reg * 4)) & 0xFu) == 0xEu && ((at[8] >= 0x50 && at[8] <= 0x62) || (at[8] & 0xFEu) == 0x4Cu)) {
-                    const auto value = load<std::uint64_t>(at);
-                    if (at[8] < 0x50) {
-                        if (path1) keep_path1(at[8], value);
+                const std::uint8_t reg = vu_words ? static_cast<std::uint8_t>(vu_ld32(at + 8)) : at[8];
+                if (((p.regs >> (p.reg * 4)) & 0xFu) == 0xEu && ((reg >= 0x50 && reg <= 0x62) || (reg & 0xFEu) == 0x4Cu)) {
+                    const std::uint64_t value = vu_words ? vu_ld32(at) | (static_cast<std::uint64_t>(vu_ld32(at + 4)) << 32) : load<std::uint64_t>(at);
+                    if (reg < 0x50) {
+                        if (path1) keep_path1(reg, value);
                         else gs::frame_set(path, value);
-                    } else if (at[8] >= 0x60) {
-                        if (path1) keep_path1(at[8], value);
-                        else gs::signal(at[8], value);
-                    } else if (at[8] <= 0x53 && (!path1 || gs::queue::role() != gs::queue::Role::Vu)) {
-                        gs::note_transfer(at[8], value);
+                    } else if (reg >= 0x60) {
+                        if (path1) keep_path1(reg, value);
+                        else gs::signal(reg, value);
+                    } else if (reg <= 0x53 && (!path1 || gs::queue::role() != gs::queue::Role::Vu)) {
+                        gs::note_transfer(reg, value);
                     }
                 }
                 if (++p.reg >= p.nreg) {
@@ -289,7 +355,7 @@ struct Held {
     std::vector<std::uint8_t> data;
 } g_held;
 
-bool hold_here() { return !gs::queue::vu_active() || gs::queue::role() == gs::queue::Role::Vu; }
+bool hold_here() { return !gs::queue::vu_runs() || gs::queue::on_vu(); }
 
 // The emulation thread reads PATH2 and PATH3 packets for SIGNAL, FINISH and LABEL before it sends them on (the vector thread only passes
 // them on). PATH1 packets come only from the thread that runs VU1, which reads them itself (g_scan[1] is that thread's).
@@ -301,6 +367,11 @@ void scan_here(int path, const std::uint8_t *data, std::uint32_t qwc) {
 void out(int path, const std::uint8_t *data, std::uint32_t qwc) {
     if (!qwc) return;
     if (!gs::queue::active()) {
+        // (a frame that is not drawn, Options::draw_every: only what the game waits for, the signals, is taken of a packet)
+        if (frame_not_drawn()) {
+            scan_here(path, data, qwc);
+            return;
+        }
         if (path == 1) {  // one thread: PATH1's SIGNAL, FINISH and LABEL wait for deliver_path1 here too, so the run matches one with threads
             scan(g_scan[1], data, qwc, true, 1);
             gs::path1_drawing(true);
@@ -423,7 +494,7 @@ void render(int path, const std::uint8_t *data, std::uint32_t qwc) {
         return;
     }
     GsSink sink{path};
-    walk(g_paths[path], data, qwc, sink);
+    walk(g_paths[path], data, qwc, sink, path == 1 && kVuMemNative);
 }
 
 // VU1's GIF reads a kicked packet round the data memory until a tag with EOP has had all its data, and the next XGKICK waits for
@@ -616,7 +687,7 @@ void vif1_idle() {
 }
 
 void set_path3_masked(bool masked) {
-    if (gs::queue::role() != gs::queue::Role::Vu) g_stat = (g_stat & ~2u) | (masked ? 2u : 0u);
+    if (!gs::queue::on_vu()) g_stat = (g_stat & ~2u) | (masked ? 2u : 0u);
     static const bool trace = std::getenv("PS2_TRACE_PATH3") != nullptr;
     if (trace) std::fprintf(stderr, "[gif] path3 %s\n", masked ? "masked" : "unmasked");
     if (!hold_here()) return;

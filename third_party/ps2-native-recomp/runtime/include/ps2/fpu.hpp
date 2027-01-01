@@ -5,6 +5,8 @@
 #include <cstdint>
 #include <utility>
 
+#include "ps2/root.hpp"
+
 namespace ps2::fp {
 
 inline constexpr std::uint32_t kSign = 0x80000000u;
@@ -12,7 +14,14 @@ inline constexpr std::uint32_t kAbs = 0x7FFFFFFFu;
 inline constexpr std::uint32_t kOne = 0x3F800000u;
 
 inline std::uint32_t exponent(std::uint32_t x) { return (x >> 23) & 0xFFu; }
-inline std::uint32_t flush(std::uint32_t x) { return exponent(x) ? x : (x & kSign); }
+// (the few instructions of a compare or a conversion: in a unit built for speed they are written in place, where a
+// build for size, which the Wii's units are, would call them)
+#ifdef PS2_SMALL_CODE
+#define PS2_FP_INLINE inline
+#else
+#define PS2_FP_INLINE [[gnu::always_inline]] inline
+#endif
+PS2_FP_INLINE std::uint32_t flush(std::uint32_t x) { return exponent(x) ? x : (x & kSign); }
 inline std::uint32_t mantissa(std::uint32_t x) { return (x & 0x7FFFFFu) | 0x800000u; }
 
 inline std::uint32_t pack(std::uint32_t sign, int e, std::uint32_t m) {
@@ -21,7 +30,76 @@ inline std::uint32_t pack(std::uint32_t sign, int e, std::uint32_t m) {
     return sign | (static_cast<std::uint32_t>(e) << 23) | (m & 0x7FFFFFu);
 }
 
+// PS2_FAST_FP: the arithmetic below with the host's own single-precision floats instead of the console's rules worked out in
+// integers: the host's rounding, denormals as they are, an overflow cut back to the largest number so that no infinity or NaN
+// travels on. For a host where the exact arithmetic costs more than a frame has (the Wii, wii/README.md). The flags of the EE's
+// FPU are not set.
+#ifdef PS2_FAST_FP
+namespace fast {
+[[gnu::always_inline]] inline float f(std::uint32_t x) {
+    float v;
+    __builtin_memcpy(&v, &x, 4);
+    return v;
+}
+// A result back to its bits. The console has no infinity and no NaN: an overflow is the largest number, and where IEEE
+// makes a NaN (that number times zero, or minus itself) it has zero. The test stays among floats (v - v is zero for every
+// number, a NaN for the two others), so that the common way is three instructions and the value goes from the float
+// register straight to where it is kept; through its bits it went by way of the stack.
+[[gnu::noinline, gnu::cold]] inline float not_a_number(float v) {
+    if (v != v) return 0.0f;
+    return v < 0.0f ? -3.40282347e+38f : 3.40282347e+38f;
+}
+// (a quotient's or a root's: where an infinity can be made of two numbers of any size)
+[[gnu::always_inline]] inline std::uint32_t settled_u(float v) {
+    if (v - v != 0.0f) [[unlikely]] v = not_a_number(v);
+    std::uint32_t x;
+    __builtin_memcpy(&x, &v, 4);
+    return x;
+}
+// PS2_FP_LOOSE: a sum or a product is kept as the host made it. The test above is three instructions after each of
+// them, and a game's numbers do not come near the largest: only a quotient or a root (settled_u) makes an infinity out
+// of ordinary ones. What was the largest number here can then be an infinity there, and a zero a NaN, once a sum of
+// two of the largest numbers has been made.
+[[gnu::always_inline]] inline std::uint32_t u(float v) {
+#if !defined(PS2_FP_LOOSE)
+    if (v - v != 0.0f) [[unlikely]] v = not_a_number(v);
+#endif
+    std::uint32_t x;
+    __builtin_memcpy(&x, &v, 4);
+    return x;
+}
+
+// 1 / sqrt(x), x > 0: Broadway has no square root instruction, but an estimate of the reciprocal root (two Newton steps after it)
+[[gnu::always_inline]] inline float rsqrt_positive(float x) {
+#if defined(__wii__)  // (not the ppc-be check build: it gives the same bits as x86, to compare)
+    double e;
+    const double d = x;
+    __asm__("frsqrte %0, %1" : "=f"(e) : "f"(d));
+    e = 0.5 * e * (3.0 - d * e * e);
+    e = 0.5 * e * (3.0 - d * e * e);
+    return static_cast<float>(e);
+#else
+    return 1.0f / std::sqrt(x);
+#endif
+}
+}
+#endif
+
+// What a division by zero leaves: the console's largest pattern, which is no number to the host. Where the host's sums
+// are kept as they are (PS2_FP_LOOSE), it is the host's largest number.
+#if defined(PS2_FAST_FP) && defined(PS2_FP_LOOSE)
+inline constexpr std::uint32_t kOverZero = 0x7F7FFFFFu;
+#else
+inline constexpr std::uint32_t kOverZero = 0x7FFFFFFFu;
+#endif
+
+#ifdef PS2_FAST_FP
+[[gnu::always_inline]]
+#endif
 inline std::uint32_t add(std::uint32_t a, std::uint32_t b) {
+#ifdef PS2_FAST_FP
+    return fast::u(fast::f(a) + fast::f(b));
+#endif
     a = flush(a);
     b = flush(b);
     std::uint32_t aa = a & kAbs, ba = b & kAbs;
@@ -51,9 +129,18 @@ inline std::uint32_t add(std::uint32_t a, std::uint32_t b) {
     return pack(a & kSign, e, ma >> 1);
 }
 
+#ifdef PS2_FAST_FP
+[[gnu::always_inline]]
+#endif
 inline std::uint32_t sub(std::uint32_t a, std::uint32_t b) { return add(a, b ^ kSign); }
 
+#ifdef PS2_FAST_FP
+[[gnu::always_inline]]
+#endif
 inline std::uint32_t mul(std::uint32_t a, std::uint32_t b) {
+#ifdef PS2_FAST_FP
+    return fast::u(fast::f(a) * fast::f(b));
+#endif
     const std::uint32_t sign = (a ^ b) & kSign;
     const int ea = static_cast<int>(exponent(a)), eb = static_cast<int>(exponent(b));
     if (!ea || !eb) return sign;
@@ -93,26 +180,35 @@ inline Result div(std::uint32_t a, std::uint32_t b) {
     a = flush(a);
     b = flush(b);
     const std::uint32_t sign = (a ^ b) & kSign;
-    if (!(b & kAbs)) return {sign | kAbs, true};
+    if (!(b & kAbs)) return {sign | kOverZero, true};
     if (!(a & kAbs)) return {sign, false};
+#ifdef PS2_FAST_FP
+    return {fast::settled_u(fast::f(a) / fast::f(b)), false};
+#endif
     return {from_double(to_double(a) / to_double(b)), false};
 }
 
 inline std::uint32_t sqrt(std::uint32_t a) {
     a = flush(a) & kAbs;
     if (!a) return 0;
-    return from_double(std::sqrt(to_double(a)));
+#ifdef PS2_FAST_FP
+    return fast::settled_u(fast::f(a) * fast::rsqrt_positive(fast::f(a)));
+#endif
+    return from_double(ps2::root(to_double(a)));
 }
 
 inline Result rsqrt(std::uint32_t a, std::uint32_t b) {
     a = flush(a);
     b = flush(b) & kAbs;
-    if (!b) return {(a & kSign) | kAbs, true};
+    if (!b) return {(a & kSign) | kOverZero, true};
     if (!(a & kAbs)) return {a & kSign, false};
-    return {from_double(to_double(a) / std::sqrt(to_double(b))), false};
+#ifdef PS2_FAST_FP
+    return {fast::settled_u(fast::f(a) * fast::rsqrt_positive(fast::f(b))), false};
+#endif
+    return {from_double(to_double(a) / ps2::root(to_double(b))), false};
 }
 
-inline std::int32_t key(std::uint32_t x) {
+PS2_FP_INLINE std::int32_t key(std::uint32_t x) {
     x = flush(x);
     const auto magnitude = static_cast<std::int32_t>(x & kAbs);
     return (x & kSign) ? -magnitude : magnitude;
@@ -145,6 +241,14 @@ inline std::uint32_t vu_max(std::uint32_t a, std::uint32_t b) { return order_key
 inline std::uint32_t vu_min(std::uint32_t a, std::uint32_t b) { return order_key(a) <= order_key(b) ? a : b; }
 
 inline std::uint32_t to_fixed(std::uint32_t x, int fraction) {
+#ifdef PS2_FAST_FP
+    {
+        const float v = fast::f(x) * static_cast<float>(1u << fraction);
+        if (v >= 2147483648.0f) return 0x7FFFFFFFu;
+        if (v <= -2147483648.0f) return 0x80000000u;
+        return static_cast<std::uint32_t>(static_cast<std::int32_t>(v));
+    }
+#endif
     const int e = static_cast<int>(exponent(x)) + fraction;
     if (e <= 126 || !exponent(x)) return 0;
     const bool negative = x & kSign;
@@ -155,12 +259,15 @@ inline std::uint32_t to_fixed(std::uint32_t x, int fraction) {
     return negative ? 0u - v : v;
 }
 
-inline std::uint32_t from_fixed(std::int32_t v, int fraction) {
+PS2_FP_INLINE std::uint32_t from_fixed(std::int32_t v, int fraction) {
+#ifdef PS2_FAST_FP
+    return fast::u(static_cast<float>(v) * (1.0f / static_cast<float>(1u << fraction)));
+#endif
     return from_double(static_cast<double>(v) / static_cast<double>(1u << fraction));
 }
 
 inline std::uint32_t cvt_w_s(std::uint32_t x) { return to_fixed(x, 0); }
-inline std::uint32_t cvt_s_w(std::uint32_t v) { return from_fixed(static_cast<std::int32_t>(v), 0); }
+PS2_FP_INLINE std::uint32_t cvt_s_w(std::uint32_t v) { return from_fixed(static_cast<std::int32_t>(v), 0); }
 
 // The Emotion Engine's own FPU (COP1), as the hardware tests show it. The functions above are shared with the vector
 // units, whose arithmetic differs in the last bit and in the flags, so they stay as they are. Here:
@@ -247,21 +354,96 @@ inline Value negated(Value v) {
     return v;
 }
 
+#ifdef PS2_FAST_FP
+[[gnu::always_inline]]
+#endif
 inline std::uint32_t add(std::uint32_t &fcr, std::uint32_t a, std::uint32_t b) {
+#ifdef PS2_FAST_FP
+    return fast::u(fast::f(a) + fast::f(b));
+#endif
     return pack(fcr, add_value(unpack(a), unpack(b)));
 }
+#ifdef PS2_FAST_FP
+[[gnu::always_inline]]
+#endif
 inline std::uint32_t sub(std::uint32_t &fcr, std::uint32_t a, std::uint32_t b) {
+#ifdef PS2_FAST_FP
+    return fast::u(fast::f(a) - fast::f(b));
+#endif
     return pack(fcr, add_value(unpack(a), negated(unpack(b))));
 }
+#ifdef PS2_FAST_FP
+[[gnu::always_inline]]
+#endif
 inline std::uint32_t mul(std::uint32_t &fcr, std::uint32_t a, std::uint32_t b) {
+#ifdef PS2_FAST_FP
+    return fast::u(fast::f(a) * fast::f(b));
+#endif
     return pack(fcr, mul_value(a, b));
 }
+#ifdef PS2_FAST_FP
+[[gnu::always_inline]]
+#endif
 inline std::uint32_t madd(std::uint32_t &fcr, std::uint32_t acc, std::uint32_t a, std::uint32_t b) {
+#ifdef PS2_FAST_FP
+    return fast::u(fast::f(acc) + fast::f(a) * fast::f(b));
+#endif
     return pack(fcr, add_value(unpack(acc), mul_value(a, b)));
 }
+#ifdef PS2_FAST_FP
+[[gnu::always_inline]]
+#endif
 inline std::uint32_t msub(std::uint32_t &fcr, std::uint32_t acc, std::uint32_t a, std::uint32_t b) {
+#ifdef PS2_FAST_FP
+    return fast::u(fast::f(acc) - fast::f(a) * fast::f(b));
+#endif
     return pack(fcr, add_value(unpack(acc), negated(mul_value(a, b))));
 }
+
+#ifdef PS2_FAST_FP
+// The same between FPU registers (cpu.hpp, FpuReg): float in, float out, nothing through an integer register.
+#if defined(PS2_FP_LOOSE)
+// (the processor's single-precision sums as they are: one instruction each, nothing asked of the result)
+[[gnu::always_inline]] inline FpuValue add(std::uint32_t &, const FpuReg &a, const FpuReg &b) { return {a.v + b.v}; }
+[[gnu::always_inline]] inline FpuValue sub(std::uint32_t &, const FpuReg &a, const FpuReg &b) { return {a.v - b.v}; }
+[[gnu::always_inline]] inline FpuValue mul(std::uint32_t &, const FpuReg &a, const FpuReg &b) { return {a.v * b.v}; }
+[[gnu::always_inline]] inline FpuValue madd(std::uint32_t &, const FpuReg &acc, const FpuReg &a, const FpuReg &b) { return {acc.v + a.v * b.v}; }
+[[gnu::always_inline]] inline FpuValue msub(std::uint32_t &, const FpuReg &acc, const FpuReg &a, const FpuReg &b) { return {acc.v - a.v * b.v}; }
+#elif defined(PS2_FP_DOUBLE)
+// PS2_FP_DOUBLE (the Wii, for Dolphin's translator): the sum is made in double precision and rounded, which gives the
+// bits of the single-precision sum (a double holds the exact product of two floats, and more than twice a float's
+// digits make rounding a sum twice harmless). The translator pays for a single-precision instruction more than twice
+// what it pays for the double one and the rounding, and a float it has seen rounded it stores as it is: one it only
+// loaded or took from the stack it converts with a routine first. So the sum is settled after it is stored, from its
+// bits (FpuReg, cpu.hpp), not between the float registers. (The instructions are written out: the compiler knows the
+// two ways give the same bits and would make the single-precision one of them.)
+#define PS2_FP_WIDE(name, text)                                                                                                  \
+    [[gnu::always_inline]] inline float name(float a, float b) {                                                                 \
+        double r;                                                                                                                \
+        __asm__(text " %0,%1,%2" : "=f"(r) : "f"(a), "f"(b));                                                                    \
+        return static_cast<float>(r);                                                                                            \
+    }
+PS2_FP_WIDE(wide_add, "fadd")
+PS2_FP_WIDE(wide_sub, "fsub")
+PS2_FP_WIDE(wide_mul, "fmul")
+#undef PS2_FP_WIDE
+[[gnu::always_inline]] inline FpuValue add(std::uint32_t &, const FpuReg &a, const FpuReg &b) { return {wide_add(a.v, b.v)}; }
+[[gnu::always_inline]] inline FpuValue sub(std::uint32_t &, const FpuReg &a, const FpuReg &b) { return {wide_sub(a.v, b.v)}; }
+[[gnu::always_inline]] inline FpuValue mul(std::uint32_t &, const FpuReg &a, const FpuReg &b) { return {wide_mul(a.v, b.v)}; }
+[[gnu::always_inline]] inline FpuValue madd(std::uint32_t &, const FpuReg &acc, const FpuReg &a, const FpuReg &b) { return {wide_add(acc.v, wide_mul(a.v, b.v))}; }
+[[gnu::always_inline]] inline FpuValue msub(std::uint32_t &, const FpuReg &acc, const FpuReg &a, const FpuReg &b) { return {wide_sub(acc.v, wide_mul(a.v, b.v))}; }
+#else
+[[gnu::always_inline]] inline float settled(float v) {
+    if (v - v != 0.0f) [[unlikely]] v = fast::not_a_number(v);
+    return v;
+}
+[[gnu::always_inline]] inline FpuValue add(std::uint32_t &, const FpuReg &a, const FpuReg &b) { return {settled(a.v + b.v)}; }
+[[gnu::always_inline]] inline FpuValue sub(std::uint32_t &, const FpuReg &a, const FpuReg &b) { return {settled(a.v - b.v)}; }
+[[gnu::always_inline]] inline FpuValue mul(std::uint32_t &, const FpuReg &a, const FpuReg &b) { return {settled(a.v * b.v)}; }
+[[gnu::always_inline]] inline FpuValue madd(std::uint32_t &, const FpuReg &acc, const FpuReg &a, const FpuReg &b) { return {settled(acc.v + a.v * b.v)}; }
+[[gnu::always_inline]] inline FpuValue msub(std::uint32_t &, const FpuReg &acc, const FpuReg &a, const FpuReg &b) { return {settled(acc.v - a.v * b.v)}; }
+#endif
+#endif
 
 // Quotient of two non-zero numbers, rounded to nearest (ties to even).
 inline std::uint32_t divide(std::uint32_t &fcr, std::uint32_t a, std::uint32_t b) {
@@ -292,9 +474,12 @@ inline std::uint32_t div(std::uint32_t &fcr, std::uint32_t a, std::uint32_t b) {
     const std::uint32_t sign = (a ^ b) & kSign;
     if (!(b & kAbs)) {
         fcr |= (a & kAbs) ? kFlagDivide : kFlagInvalid;
-        return sign | kAbs;
+        return sign | kOverZero;
     }
     if (!(a & kAbs)) return sign;
+#ifdef PS2_FAST_FP
+    return fast::settled_u(fast::f(a) / fast::f(b));
+#endif
     return divide(fcr, a, b);
 }
 
@@ -303,10 +488,13 @@ inline std::uint32_t sqrt(std::uint32_t &fcr, std::uint32_t x) {
     if ((x & kSign) && exponent(x)) fcr |= kFlagInvalid;
     x = flush(x) & kAbs;
     if (!x) return 0;
+#ifdef PS2_FAST_FP
+    return fast::settled_u(fast::f(x) * fast::rsqrt_positive(fast::f(x)));
+#endif
     const int e = static_cast<int>(exponent(x)) - 127;
     const std::uint64_t n = static_cast<std::uint64_t>(mantissa(x)) << ((e & 1) ? 24 : 23);
     int re = e >> 1;
-    std::uint64_t r = static_cast<std::uint64_t>(std::sqrt(static_cast<double>(n)));
+    std::uint64_t r = static_cast<std::uint64_t>(ps2::root(static_cast<double>(n)));
     while (r * r > n) --r;
     while ((r + 1) * (r + 1) <= n) ++r;
     if (n - r * r > r) ++r;
@@ -324,8 +512,12 @@ inline std::uint32_t rsqrt(std::uint32_t &fcr, std::uint32_t a, std::uint32_t b)
     b = flush(b);
     if (!(b & kAbs)) {
         fcr |= (a & kAbs) ? kFlagDivide : kFlagInvalid;
-        return (a & kSign) | kAbs;
+        return (a & kSign) | kOverZero;
     }
+#ifdef PS2_FAST_FP
+    if (!(a & kAbs)) return a & kSign;
+    return fast::settled_u(fast::f(a) * fast::rsqrt_positive(fast::f(b & kAbs)));
+#endif
     const std::uint32_t root = sqrt(fcr, b);
     if (!(a & kAbs)) return a & kSign;
     return pack(fcr, mul_value(a, divide(fcr, kOne, root), false));

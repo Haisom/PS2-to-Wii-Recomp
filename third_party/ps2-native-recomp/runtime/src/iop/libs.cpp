@@ -36,18 +36,20 @@ bool ram_fits(std::uint32_t a, std::uint64_t n) { return (phys(a) & (kRamSize - 
 // Writes n bytes into IOP memory at the masked address: one memcpy as before when they fit, else byte by byte round the 2 MiB
 // (the RAM is mirrored), so a string or a block near the end never lands past g_ram.
 void put_ram(const char *what, std::uint32_t dst, const void *data, std::size_t n) {
-    if (ram_fits(dst, n)) { std::memcpy(ram_ptr(dst), data, n); return; }
+    if (ram_fits(dst, n)) { std::memcpy(ram_w(dst, static_cast<std::uint32_t>(n)), data, n); return; }
     bad_span(what, dst, n, "written round to the start");
     const auto *bytes = static_cast<const std::uint8_t *>(data);
-    for (std::size_t i = 0; i < n; ++i) *ram_ptr(dst + static_cast<std::uint32_t>(i)) = bytes[i];
+    ram_written(phys(dst) & (kRamSize - 1), static_cast<std::uint32_t>(n));
+    for (std::size_t i = 0; i < n; ++i) *ram_w(dst + static_cast<std::uint32_t>(i), 0) = bytes[i];
 }
 
 // The same for a fill. More than the whole memory is cut to 2 MiB (after one round every byte has the value anyway).
 void fill_ram(const char *what, std::uint32_t dst, std::uint8_t value, std::uint64_t n) {
-    if (ram_fits(dst, n)) { std::memset(ram_ptr(dst), value, static_cast<std::size_t>(n)); return; }
+    if (ram_fits(dst, n)) { std::memset(ram_w(dst, static_cast<std::uint32_t>(n)), value, static_cast<std::size_t>(n)); return; }
     bad_span(what, dst, n, "written round to the start");
     n = std::min<std::uint64_t>(n, kRamSize);
-    for (std::uint32_t i = 0; i < n; ++i) *ram_ptr(dst + i) = value;
+    ram_written(phys(dst) & (kRamSize - 1), static_cast<std::uint32_t>(n));
+    for (std::uint32_t i = 0; i < n; ++i) *ram_w(dst + i, 0) = value;
 }
 
 }
@@ -155,6 +157,7 @@ struct VplWaiter {
     int thread;
     std::uint32_t size;
 };
+inline void state_swap(VplWaiter &v) { ps2::state::swap_fields(v.thread, v.size); }
 
 struct Vpl {
     std::uint32_t attr, option, base, size;
@@ -168,11 +171,13 @@ struct VblankHandler {
     int edge;
     std::uint32_t handler, arg;
 };
+inline void state_swap(VblankHandler &v) { ps2::state::swap_fields(v.edge, v.handler, v.arg); }
 
 struct Alarm {
     std::uint32_t handler, arg;
     bool active;
 };
+inline void state_swap(Alarm &v) { ps2::state::swap_fields(v.handler, v.arg); }
 
 std::map<int, Sema> g_semas;
 std::map<int, EventFlag> g_events;
@@ -255,6 +260,7 @@ struct HardTimer {
     bool running = false;
     std::uint64_t generation = 0;
 };
+inline void state_swap(HardTimer &v) { ps2::state::swap_fields(v.compare, v.handler, v.common, v.source, v.prescale, v.generation); }
 std::map<std::uint32_t, HardTimer> g_hard_timers;
 std::map<std::uint32_t, std::uint64_t> g_hard_timer_start;
 
@@ -274,6 +280,7 @@ struct IrqTimer {
     std::uint32_t compare = 0, mode = 0, source = 1, prescale = 1, line = 14;
     std::uint64_t generation = 0;
 };
+inline void state_swap(IrqTimer &v) { ps2::state::swap_fields(v.compare, v.mode, v.source, v.prescale, v.line, v.generation); }
 std::map<std::uint32_t, IrqTimer> g_irq_timers;
 // The "compare value reached" flag (0x800) of the timers' mode register, which GetTimerStatus returns and clears. Kept apart from
 // IrqTimer so that struct, and with it the save-state layout, stays as it was; a flag that was set at the moment of a save is lost.
@@ -638,7 +645,7 @@ void install_thbase() {
         // with DelayThread(16666) and sends a stop for a voice group on every pass; the field-paced sound tick sees the group quiet
         // only once a pass has slipped past it. Woken on the dot, the loop (16,666 us plus about 15 us of its own work) was shorter
         // than an NTSC field of 16,683 us, never slipped, and the game waited forever after the throne room.
-        schedule(now() + kDelayWakeCycles + std::max<std::uint64_t>(1, usec_to_cycles(arg(c, 0))), Job{kJobDelayWake, static_cast<std::uint32_t>(id)});
+        schedule(now() + kDelayWakeCycles + std::max<std::uint64_t>(1, usec_to_cycles(std::max<std::uint32_t>(arg(c, 0), g_options.iop_delay_floor))), Job{kJobDelayWake, static_cast<std::uint32_t>(id)});
     });
     def("thbase", 34, "GetSystemTime", [](Cpu &c) { write_clock(arg(c, 0), now()); c.r[2] = 0; });
     auto set_alarm = [](Cpu &c) {
@@ -1131,7 +1138,7 @@ void install_sysclib() {
     // The fast path's bounds are worked out in 64 bits (a size near 4 GiB wrapped the 32-bit sum and passed). The byte loop goes
     // through write8, which stays inside the memory; more than the whole memory is cut to 2 MiB so it cannot run for minutes.
     auto copy = [](std::uint32_t dst, std::uint32_t src, std::uint32_t n) {
-        if (std::uint64_t{phys(dst)} + n <= kRamSize && std::uint64_t{phys(src)} + n <= kRamSize) { std::memmove(ram_ptr(dst), ram_ptr(src), n); return; }
+        if (std::uint64_t{phys(dst)} + n <= kRamSize && std::uint64_t{phys(src)} + n <= kRamSize) { std::memmove(ram_w(dst, n), ram_ptr(src), n); return; }
         if (n > kRamSize) { bad_span("sysclib memcpy", dst, n, "cut to 2 MiB"); n = kRamSize; }
         if (dst < src) for (std::uint32_t i = 0; i < n; ++i) write8(dst + i, read8(src + i));
         else for (std::uint32_t i = n; i-- > 0;) write8(dst + i, read8(src + i));
@@ -1140,7 +1147,7 @@ void install_sysclib() {
     def("sysclib", 13, "memmove", [copy](Cpu &c) { watch_copy("memmove", arg(c, 0), arg(c, 1), arg(c, 2), c.r[31]); copy(arg(c, 0), arg(c, 1), arg(c, 2)); c.r[2] = arg(c, 0); });
     def("sysclib", 14, "memset", [](Cpu &c) {
         watch_copy("memset", arg(c, 0), arg(c, 1), arg(c, 2), c.r[31]);
-        if (std::uint64_t{phys(arg(c, 0))} + arg(c, 2) <= kRamSize) std::memset(ram_ptr(arg(c, 0)), static_cast<int>(arg(c, 1) & 0xFF), arg(c, 2));
+        if (std::uint64_t{phys(arg(c, 0))} + arg(c, 2) <= kRamSize) std::memset(ram_w(arg(c, 0), arg(c, 2)), static_cast<int>(arg(c, 1) & 0xFF), arg(c, 2));
         else {
             std::uint32_t n = arg(c, 2);
             if (n > kRamSize) { bad_span("sysclib memset", arg(c, 0), n, "cut to 2 MiB"); n = kRamSize; }
@@ -1454,7 +1461,17 @@ void install_timrman() {
         c.r[2] = g_next_hard_timer++;
     });
     def("timrman", 5, "ReferHardTimer", [](Cpu &c) { c.r[2] = 1; });
-    def("timrman", 6, "FreeHardTimer", [](Cpu &c) { c.r[2] = 0; });
+    // FreeHardTimer: the timer is gone, with everything kept about it (a job of it that is still scheduled finds nothing
+    // and does nothing). Tekken 5's IOP side allocates a timer for every short wait, nine times a frame: kept, they
+    // filled a megabyte in three minutes of play.
+    def("timrman", 6, "FreeHardTimer", [](Cpu &c) {
+        const std::uint32_t id = arg(c, 0);
+        g_irq_timers.erase(id);
+        g_irq_timer_reached.erase(id);
+        g_hard_timers.erase(id);
+        g_hard_timer_start.erase(id);
+        c.r[2] = 0;
+    });
     def("timrman", 7, "SetTimerMode", [](Cpu &c) {
         if (const auto it = g_irq_timers.find(arg(c, 0)); it != g_irq_timers.end()) {
             it->second.mode = arg(c, 1);
@@ -1475,7 +1492,27 @@ void install_timrman() {
         if (it != g_hard_timers.end()) g_hard_timer_start[arg(c, 0)] = now() - std::min<std::uint64_t>(now(), static_cast<std::uint64_t>(arg(c, 1)) * timer_cycles(it->second, 1));
         c.r[2] = 0;
     });
-    def("timrman", 10, "GetTimerCounter", [](Cpu &c) { c.r[2] = hard_timer_counter(arg(c, 0)); });
+    def("timrman", 10, "GetTimerCounter", [](Cpu &c) {
+        const std::uint32_t count = hard_timer_counter(arg(c, 0));
+        c.r[2] = count;
+        // A caller that waits for the counter in a loop, "do v0 = GetTimerCounter(t); while (v0 < limit);" as a
+        // compiler without optimisation writes it (Tekken 5's sound driver: 730 turns a frame):
+        //     lw v1, limit(fp); nop; sltu v0, v0, v1; bnez v0, again; nop; ...; again: j <the call>
+        // The counter does not move inside a time slice (the clock is advanced after it), so every turn until the
+        // slice ends reads the same count: the slice is given up instead (PS2_IOP_WAIT=0: the turns are run).
+        static const bool off = std::getenv("PS2_IOP_WAIT") && std::getenv("PS2_IOP_WAIT")[0] == '0';
+        if (off) return;
+        const std::uint32_t ra = c.r[31];
+        const std::uint32_t load = read32(ra), test = read32(ra + 8), branch = read32(ra + 12);
+        if ((load & 0xFFFF0000u) != 0x8FC30000u || read32(ra + 4) != 0 || test != 0x0043102Bu || (branch & 0xFFFF0000u) != 0x14400000u) return;
+        const std::uint32_t again = ra + 16u + (static_cast<std::uint32_t>(static_cast<std::int32_t>(static_cast<std::int16_t>(branch))) << 2);
+        const std::uint32_t jump = read32(again);
+        if ((jump >> 26) != 2u) return;
+        const std::uint32_t to = (again & 0xF0000000u) | ((jump & 0x03FFFFFFu) << 2);
+        if (to >= ra || ra - to > 16u) return;
+        const std::uint32_t limit = read32(c.r[30] + static_cast<std::uint32_t>(static_cast<std::int32_t>(static_cast<std::int16_t>(load))));
+        if (count < limit) kernel::g_wait_slice = true;
+    });
     def("timrman", 11, "SetTimerCompare", [](Cpu &c) {
         if (const auto it = g_irq_timers.find(arg(c, 0)); it != g_irq_timers.end()) {
             it->second.compare = arg(c, 1);
@@ -1698,6 +1735,21 @@ void libs_state(ps2::state::Stream &s) {
     } else if (s.loading()) {
         g_irq_timers.clear();
         g_irq_timers_16 = g_irq_timers_32 = 0;
+    }
+    // A state written before FreeHardTimer let go of anything can hold thousands of timers that were freed long ago
+    // (Tekken 5: ten thousand after three minutes, a megabyte of the Wii's heap). Hundreds of them are that: all but
+    // the newest ones and the ones that are doing something go.
+    if (s.loading() && g_irq_timers.size() > 256) {
+        const std::uint32_t newest = g_next_hard_timer > 64 ? g_next_hard_timer - 64 : 0;
+        for (auto it = g_irq_timers.begin(); it != g_irq_timers.end();) {
+            const auto hard = g_hard_timers.find(it->first);
+            if (it->first >= newest || (it->second.mode & 0x10u) || (hard != g_hard_timers.end() && (hard->second.running || hard->second.handler))) {
+                ++it;
+                continue;
+            }
+            if (hard != g_hard_timers.end()) g_hard_timers.erase(hard);
+            it = g_irq_timers.erase(it);
+        }
     }
 }
 

@@ -19,8 +19,9 @@ class BuildTests(unittest.TestCase):
             base = Path(tmp)
             for kib in (4, 8, 16):
                 args = parser.parse_args(cmd + ["--ee-unit-kib", str(kib)])
-                size = kib * 256
-                array = "const std::uint16_t %s[" + str(size) + "] = {1," + "0," * (size - 1) + "};\n"
+                words = kib * 8
+                array = ("const std::uint32_t %s[" + str(2 * words) + "] = {0x80000000u," + "0u," * (words - 1) +
+                         "0," + "1," * (words - 1) + "};\n")
                 boot = (array % "entries_0000") + "case 1u: goto L_00100000;\nm_0001_A_unit_000A(c, 1u, depth);"
                 external = (array % "m_0001_A_entries_000A") + "case 1u: goto L_00000000;"
                 (base / "unit_0000.cpp").write_text(boot)
@@ -32,7 +33,8 @@ class BuildTests(unittest.TestCase):
                 self.assertEqual(verify_ee_units(base, args.ee_unit_kib),
                                  {"units": 2, "entries": 2, "direct_calls": 1})
                 for bad in (boot.replace("00100000", "00100004"), boot.replace("c, 1u", "c, 2u"),
-                            boot.replace("{1,", "{0,"), boot.replace("0,0,", "0,", 1)):
+                            boot.replace("{0x80000000u,", "{0u,"), boot.replace("0u,0u,", "0u,", 1),
+                            boot.replace("1,1,", "1,2,", 1)):
                     (base / "unit_0000.cpp").write_text(bad)
                     with self.assertRaises(DiscError):
                         verify_ee_units(base, kib)
@@ -54,6 +56,18 @@ class BuildTests(unittest.TestCase):
             (base / ".git").mkdir()
             with self.assertRaisesRegex(ValueError, "outside Git"):
                 pipeline.validate_output(base / "generated")
+
+    def test_host_tools_follow_the_installation(self):
+        with TemporaryDirectory() as tmp:
+            sdk = Path(tmp)
+            (sdk / "devkitPPC/bin").mkdir(parents=True)
+            native = sdk / "devkitPPC/bin/powerpc-eabi-g++"
+            native.write_bytes(b"fixture")
+            with patch.object(pipeline.shutil, "which", return_value="/usr/bin/make"):
+                self.assertEqual(pipeline.host_tools(sdk), (native, Path("/usr/bin/make")))
+            windows = sdk / "devkitPPC/bin/powerpc-eabi-g++.exe"
+            windows.write_bytes(b"fixture")
+            self.assertEqual(pipeline.host_tools(sdk), (windows, sdk / "msys2/usr/bin/make.exe"))
 
     def test_early_stop_and_isolated_strict_build(self):
         with TemporaryDirectory() as tmp:

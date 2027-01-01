@@ -1,8 +1,8 @@
 #include "ps2/ee_live.hpp"
 
-#ifdef __EMSCRIPTEN__
+#if defined(__EMSCRIPTEN__) || defined(PS2_NO_LIVE)
 
-// The browser build has no compiler to call: code the build does not know still stops the game there.
+// The browser build has no compiler to call (and neither has a console: PS2_NO_LIVE): code the build does not know still stops the game there.
 namespace ps2::ee::live {
 void start(const std::string &, const std::string &, const std::string &) {}
 void start(std::span<const std::uint8_t>, const std::string &, const std::string &) {}
@@ -14,6 +14,7 @@ void frame_tick() {}
 }  // namespace ps2::ee::live
 
 #else
+#error "Translating code while the game runs is not kept up in this tree (the checks and entry tables of generated.hpp changed). Build with PS2_NO_LIVE=1."
 
 #include "live_build.hpp"
 
@@ -558,6 +559,48 @@ void add_window_entries(recomp::LiveRequest &request, std::size_t &static_calls,
 
 // Translates, compiles and links one request into a library file of the cache (not loaded yet). `what` names it in messages. A
 // background build compiles below normal priority, never starves into normal on its own, and goes to normal when `urgent` is set.
+// PS2_EE_AOT_DIR=<folder>: every image translated while the game runs is also kept there with what its translation was asked
+// (<name>.bin, <name>.req: base, checks, entry points, the pointers found in memory), and the program's own late entry points
+// in main_entries.txt. `eerecomp --aot <folder>` translates them ahead of time into one build, for a machine that has no
+// compiler to call (the Wii, wii/README.md).
+void aot_record(const recomp::LiveRequest &request, const recomp::LiveResult &result) {
+    static const std::string dir = ps2::os::env("PS2_EE_AOT_DIR");
+    if (dir.empty()) return;
+    static std::mutex mutex;
+    std::lock_guard lock(mutex);
+    std::error_code error;
+    const fs::path root = ps2::os::path(dir);
+    fs::create_directories(root, error);
+    if (request.name.rfind("main_", 0) == 0) {
+        std::ofstream out(root / "main_entries.txt", std::ios::app);
+        for (const std::uint32_t entry : result.accepted) out << lb::hex(entry, 8) << '\n';
+        // pointers into the program found in memory (function starts): the program's analysis takes them where they decode as code
+        std::ofstream more(root / "main_candidates.txt", std::ios::app);
+        for (const std::uint32_t candidate : request.candidates) more << lb::hex(candidate, 8) << '\n';
+        return;
+    }
+    const fs::path image = root / (request.name + ".bin"), req = root / (request.name + ".req");
+    if (!fs::exists(image, error)) std::ofstream(image, std::ios::binary).write(reinterpret_cast<const char *>(request.image.data()), static_cast<std::streamsize>(request.image.size()));
+    std::set<std::uint32_t> entries(result.accepted.begin(), result.accepted.end()), candidates(request.candidates.begin(), request.candidates.end());
+    std::uint32_t text_begin = request.text_begin, text_end = request.text_end;
+    bool sparse = request.sparse_checks;
+    if (std::ifstream in(req); in) {
+        std::string key;
+        while (in >> key) {
+            std::uint32_t a = 0, b = 0;
+            if (key == "entry" && in >> std::hex >> a) entries.insert(a);
+            else if (key == "cand" && in >> std::hex >> a) candidates.insert(a);
+            else if (key == "text" && in >> std::hex >> a >> b) { if (b > a) { text_begin = a; text_end = b; } }
+            else if (key == "sparse" && in >> std::hex >> a) sparse = sparse || a != 0;
+            else if (key == "base") in >> std::hex >> a;
+        }
+    }
+    std::ofstream out(req, std::ios::trunc);
+    out << "base " << lb::hex(request.base, 8) << "\nsparse " << (sparse ? 1 : 0) << "\ntext " << lb::hex(text_begin, 8) << ' ' << lb::hex(text_end, 8) << '\n';
+    for (const std::uint32_t entry : entries) out << "entry " << lb::hex(entry, 8) << '\n';
+    for (const std::uint32_t candidate : candidates) out << "cand " << lb::hex(candidate, 8) << '\n';
+}
+
 Built build_library(recomp::LiveRequest request, const std::string &what, bool background, const std::atomic<bool> *urgent, const std::atomic<bool> *cancel, bool quick = false, bool upgrade = false) {
     Built b;
     const std::string id = lb::hex(static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count()), 11) +
@@ -585,6 +628,7 @@ Built build_library(recomp::LiveRequest request, const std::string &what, bool b
         b.why = "the translator could not use " + what + ": " + b.generated.error;
         return b;
     }
+    aot_record(request, b.generated);
 
     lb::Job job;
     for (const auto &e : fs::directory_iterator(src, error))

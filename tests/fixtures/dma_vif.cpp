@@ -33,13 +33,14 @@ namespace ps2 {
 alignas(64) byte g_vu0_mem[4096], g_vu1_mem[16384];
 alignas(64) byte g_vu0_code[4096], g_vu1_code[16384];
 std::uint64_t frame_count() { return 0; }
+bool g_frame_not_drawn = false;
 namespace hw { void intc_raise(unsigned) { assert(false); } }
 namespace dmac { word read(word) { assert(false); return 0; } }
 namespace vu {
 void run(int, word) { assert(false); }
 word tpc(int) { assert(false); return 0; }
 void set_tops(word, word) { assert(false); }
-void code_changed(int unit) { assert(unit == 1); ++uploads; }
+void code_changed(int unit, word first, word last) { assert(unit == 1 && first <= last); ++uploads; }
 }
 namespace gs {
 int download_left() { assert(false); return 0; }

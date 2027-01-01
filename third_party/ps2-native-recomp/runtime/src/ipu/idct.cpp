@@ -62,7 +62,14 @@ void idct_plain(const int *in, std::int16_t *out) {
             const double *r = rows[live[k]];
             for (int x = 0; x < 8; ++x) acc[x] += cy * r[x];
         }
-        for (int x = 0; x < 8; ++x) out[y * 8 + x] = static_cast<std::int16_t>(std::clamp(static_cast<int>(std::floor(acc[x] + 0.5)), -256, 255));
+        // (floor by a truncation and a step down where that went up: the same number; the C library's floor is a call
+        // on PowerPC, 430 thousand a frame of a full-screen movie)
+        for (int x = 0; x < 8; ++x) {
+            const double v = std::clamp(acc[x] + 0.5, -512.0, 512.0);
+            int i = static_cast<int>(v);
+            i -= static_cast<double>(i) > v;
+            out[y * 8 + x] = static_cast<std::int16_t>(std::clamp(i, -256, 255));
+        }
     }
 }
 

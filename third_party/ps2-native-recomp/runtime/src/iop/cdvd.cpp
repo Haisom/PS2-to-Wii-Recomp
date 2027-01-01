@@ -68,6 +68,7 @@ struct StreamState {
     std::uint32_t position = 0;        // the next sector sceCdStRead delivers
     bool active = false;
 } g_st;
+inline void state_swap(StreamState &v) { ps2::state::swap_fields(v.buffer_sectors, v.bank_sectors, v.buffer_address, v.position); }
 
 // PS2_TRACE_CD=1 prints every stream call (sceCdSt*) of the IOP.
 bool trace_cd() {
@@ -152,9 +153,7 @@ void install_cdvd() {
             schedule(now() + usec_to_cycles(1000), j);
             return;
         }
-        std::vector<std::uint8_t> data(static_cast<std::size_t>(j.b) * disc::kSector);
-        disc::read(j.a, j.b, data.data());
-        for (std::size_t i = 0; i < data.size(); ++i) write8(j.c + static_cast<std::uint32_t>(i), data[i]);
+        read_disc_to(j.c, j.a, j.b);
         finish_read();
     });
     register_hle_library("cdvdman", 0x0101);
@@ -292,9 +291,7 @@ void install_cdvd() {
         if (trace_cd()) std::fprintf(stderr, "[cd] StRead %u sectors from %u to 0x%08X mode %u\n", sectors, g_st.position, dst, arg(c, 2));
         if (error) write32(error, 0);
         if (!g_st.active || sectors == 0 || (dst & 0x1FFFFFFFu) >= kRamSize) { c.r[2] = 0; return; }
-        std::vector<std::uint8_t> data(static_cast<std::size_t>(sectors) * disc::kSector);
-        disc::read(g_st.position, sectors, data.data());
-        for (std::size_t i = 0; i < data.size(); ++i) write8(dst + static_cast<std::uint32_t>(i), data[i]);
+        read_disc_to(dst, g_st.position, sectors);
         g_st.position += sectors;
         c.r[2] = sectors;
     });

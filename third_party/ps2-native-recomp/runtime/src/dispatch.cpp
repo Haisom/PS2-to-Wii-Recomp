@@ -1,3 +1,8 @@
+// PS2_NO_EE_INTERPRETER: main processor code that was not translated stops the run and names its address. A strict build
+// has no interpreter at all, and the Wii runner of wii/ links none either.
+#if defined(PS2WII_STRICT_AOT) && !defined(PS2_NO_EE_INTERPRETER)
+#define PS2_NO_EE_INTERPRETER 1
+#endif
 #include "interp.hpp"
 
 #include "ps2/ee_live.hpp"
@@ -6,11 +11,12 @@
 #include "ps2/system.hpp"
 #include "dispatch_cache.hpp"
 
+#include <cstdlib>
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <deque>
-#if !defined(PS2WII_STATIC_ONLY)
+#if !defined(__wii__)
 #include <fstream>
 #include <set>
 #endif
@@ -30,7 +36,9 @@ std::vector<UnitInfo> g_units;
 std::vector<const UnitInfo *> g_index;
 std::uint32_t g_origin = 0;
 std::uint32_t g_unit_size = 1;
-#if !defined(PS2WII_STATIC_ONLY)
+std::uint32_t g_unit_shift = 0;  // log2 of g_unit_size, 32 when it is no power of two
+std::uint32_t g_span = 0;        // the bytes from g_origin the units' index covers
+#if !defined(__wii__)
 std::set<std::uint32_t> g_misses;
 std::set<std::string> g_module_misses;
 #endif
@@ -68,33 +76,118 @@ std::uint32_t g_epoch = 0;   // modules_epoch(): counts the modules added while 
 std::uint32_t g_module_span = 0;
 std::vector<Instance> g_instances;
 
+// A module's checks (generated.hpp, ModuleInfo::checks): the stretches of checked words, and a number for every
+// kCheckBlock of those words in a row (a step per word that no change of one word leaves the same).
+inline std::uint32_t check_step(std::uint32_t sum, std::uint32_t word) { return (sum ^ word) * 0x01000193u; }
+
+// The blocks of the module's checked words that are not what the translation was made of, as the module lies at `base`
+// (`first`: the offset the first of them starts at). `all` false: the first one is enough.
+std::uint32_t changed_blocks(const ModuleInfo &m, std::uint32_t base, bool all, std::uint32_t *first = nullptr) {
+    if (!m.check_count) return 0;
+    const std::uint32_t runs = m.checks[0];
+    const std::uint32_t *const run = m.checks + 1, *const sums = run + 2 * runs;
+    std::uint32_t sum = kCheckSeed, in_block = 0, block = 0, bad = 0, block_at = 0;
+    for (std::uint32_t r = 0; r < runs; ++r) {
+        const std::uint32_t at = run[2 * r], words = run[2 * r + 1];
+        for (std::uint32_t k = 0; k < words; ++k) {
+            if (!in_block) block_at = at + 4 * k;
+            sum = check_step(sum, ld32(base + at + 4 * k));
+            if (++in_block < kCheckBlock) continue;
+            if (sum != sums[block] && !bad++) {
+                if (first) *first = block_at;
+                if (!all) return 1;
+            }
+            ++block;
+            sum = kCheckSeed;
+            in_block = 0;
+        }
+    }
+    if (in_block && sum != sums[block] && !bad++ && first) *first = block_at;
+    return bad;
+}
+
 bool loaded_at(const ModuleInfo &m, std::uint32_t base) {
     if (m.fixed_base) {
         if (base != m.fixed_base) return false;
     } else if (ld32(base + (ld32(base) == kXffMagic ? 0x14u : 0x2Cu)) != m.size) {
         return false;
     }
-    for (std::uint32_t k = 0; k < m.check_count; ++k)
-        if (ld32(base + m.checks[2 * k]) != m.checks[2 * k + 1]) return false;
-    return true;
+    return !changed_blocks(m, base, false);
 }
 
-// The word a call checks turns with each call, so every translated code word
+// Where the turning check of a module is (spot() below).
+struct Turn {
+    std::uint32_t run = 0, in_run = 0, block = 0, in_block = 0, sum = kCheckSeed;
+};
+std::unordered_map<const std::uint32_t *, Turn> g_turns;
+void drop_turns();
+
+// What dispatch() found for a pc in a module with a fixed base: the next call there skips the search (the instances, the
+// module's units, the soft checks' map) and only proves what the search proves on every call, the turning check word and
+// the entry's own soft words. Dropped whenever the instances or the modules change.
+struct Hit {
+    std::uint32_t pc = ~0u;
+    std::uint32_t base = 0;
+    const ModuleInfo *module = nullptr;
+    const UnitInfo *unit = nullptr;
+    const std::uint32_t *group = nullptr;
+    std::uint16_t entry = 0;
+};
+constexpr std::uint32_t kHits = 2048;
+Hit g_hits[kHits];
+void drop_hits() {
+    for (Hit &h : g_hits) h.pc = ~0u;
+    drop_turns();  // (a module that is gone may leave its checks' place to another)
+}
+
+// The word a call looks at turns with each call, so every translated code word
 // is proven again within check_count calls: one word per call keeps calls
-// cheap while even a one word change of the image is caught in time.
-std::uint32_t g_spot_cursor = 0;
+// cheap while even a one word change of the image is caught in time. (A word goes
+// into its block's number; the number is compared when the block is through.)
+const std::uint32_t *g_turn_of = nullptr;
+Turn *g_turn = nullptr;
+void drop_turns() {
+    g_turns.clear();
+    g_turn_of = nullptr;
+    g_turn = nullptr;
+}
+
+bool spot(const ModuleInfo &m, std::uint32_t base) {
+    if (g_turn_of != m.checks) {  // (most calls are into the module of the call before)
+        g_turn = &g_turns[m.checks];
+        g_turn_of = m.checks;
+    }
+    Turn &t = *g_turn;
+    const std::uint32_t runs = m.checks[0];
+    const std::uint32_t *const run = m.checks + 1 + 2 * t.run;
+    t.sum = check_step(t.sum, ld32(base + run[0] + 4 * t.in_run));
+    bool through = false;
+    if (++t.in_run == run[1]) {
+        t.in_run = 0;
+        if (++t.run == runs) {
+            t.run = 0;
+            through = true;
+        }
+    }
+    if (++t.in_block < kCheckBlock && !through) return true;
+    const bool ok = t.sum == m.checks[1 + 2 * runs + t.block];
+    t.block = through ? 0 : t.block + 1;
+    t.in_block = 0;
+    t.sum = kCheckSeed;
+    return ok;
+}
 
 const Instance *in_place(const Instance &i) {
     static const bool full = std::getenv("PS2_WINDOW_FULL") != nullptr;
     if (full || !i.module->fixed_base) return loaded_at(*i.module, i.base) ? &i : nullptr;
     if (!i.module->check_count) return &i;
-    const std::uint32_t c = g_spot_cursor++ % i.module->check_count;
-    return ld32(i.base + i.module->checks[2 * c]) == i.module->checks[2 * c + 1] ? &i : nullptr;
+    return spot(*i.module, i.base) ? &i : nullptr;
 }
 
 // Adds an instance, keeping g_instances in order of rank (higher first, the earlier one first among equals): the first one in place that
 // has an entry is the one that runs.
 Instance *add_instance(std::uint32_t base, const ModuleInfo *m, int rank, const SoftIndex *soft = nullptr) {
+    drop_hits();
     auto at = g_instances.begin();
     while (at != g_instances.end() && at->rank >= rank) ++at;
     return &*g_instances.insert(at, Instance{base, m, rank, soft && !soft->groups.empty() ? soft : nullptr});
@@ -109,7 +202,7 @@ const UnitInfo *module_unit(const ModuleInfo &m, std::uint32_t offset) {
 // The translated code of a module at pc: its unit and the entry number there, zero when the module does not have that entry.
 std::uint16_t module_entry(const Instance &i, std::uint32_t pc, const UnitInfo *&unit) {
     unit = module_unit(*i.module, pc - i.base);
-    const std::uint16_t entry = unit ? unit->entries[(pc - i.base - unit->base) >> 2] : 0;
+    const std::uint32_t entry = unit ? unit_entry(unit->entries, unit->size >> 7, (pc - i.base - unit->base) >> 2) : 0;
     if (entry && i.soft) {
         // An entry that only a guess found: it is served while its own first words are what was translated.
         if (const auto at = i.soft->groups.find(pc - i.base); at != i.soft->groups.end()) {
@@ -131,6 +224,7 @@ const Instance *instance_for(std::uint32_t pc, bool needs_entry = false) {
         const Instance &i = g_instances[k];
         if (pc - i.base >= i.module->size) continue;
         if (!in_place(i)) {
+            drop_hits();
             g_instances.erase(g_instances.begin() + static_cast<std::ptrdiff_t>(k));
             --k;
             continue;
@@ -172,13 +266,16 @@ const Instance *instance_for(std::uint32_t pc, bool needs_entry = false) {
     return nullptr;
 }
 
+// (a pc outside the units, a module's, is known by one compare: a division is forty of the Wii's cycles, and the size
+// is a power of two in every build so far)
 const UnitInfo *unit_for(std::uint32_t pc) {
-    const std::uint32_t slot = (pc - g_origin) / g_unit_size;
-    if (pc < g_origin || slot >= g_index.size()) return nullptr;
-    return g_index[slot];
+    const std::uint32_t off = pc - g_origin;
+    if (off >= g_span) return nullptr;
+    return g_index[g_unit_shift < 32u ? off >> g_unit_shift : off / g_unit_size];
 }
 
-#if !defined(PS2WII_STATIC_ONLY)
+// (not on the console: its runner has no file to write them to. wii/tools/explore.py reads them from ps2check.)
+#if !defined(__wii__)
 void record_miss(std::uint32_t pc) {
     if (const Instance *m = instance_for(pc)) {
         char token[96];
@@ -203,6 +300,11 @@ void register_units(const UnitInfo *units, std::uint32_t count) {
     g_unit_size = g_units.front().size;
     g_index.assign((g_units.back().base - g_origin) / g_unit_size + 1, nullptr);
     for (const UnitInfo &u : g_units) g_index[(u.base - g_origin) / g_unit_size] = &u;
+    g_unit_shift = 32;
+    for (std::uint32_t k = 0; k < 32; ++k)
+        if (g_unit_size == (1u << k)) g_unit_shift = k;
+    const std::uint64_t span = static_cast<std::uint64_t>(g_index.size()) * g_unit_size;
+    g_span = span > 0xFFFFFFFFull ? 0xFFFFFFFFu : static_cast<std::uint32_t>(span);
 }
 
 // The units serve the boot program's code without looking at memory. A program the game starts with LoadExecPS2 or ExecPS2 usually sits
@@ -248,6 +350,7 @@ void add_modules_ranked(const ModuleInfo *modules, std::uint32_t count, int rank
     // needed (they are only a cache of which modules are in place; a function that is running goes on in the code it started in).
     if (rank > g_max_rank) g_max_rank = rank;
     if (rank > 0) g_instances.clear();
+    drop_hits();
 }
 
 void add_view_module(const ModuleInfo &view, int rank, bool covers) {
@@ -303,13 +406,13 @@ std::string module_report(std::uint32_t pc) {
         const ModuleInfo &m = g_modules[i];
         if (g_kinds[i] != kModule || !m.fixed_base || pc - m.fixed_base >= m.size) continue;   // views are said by ee_live.cpp itself
         ++covering;
-        std::uint32_t bad = 0, first = 0;
-        for (std::uint32_t k = 0; k < m.check_count; ++k)
-            if (ld32(m.fixed_base + m.checks[2 * k]) != m.checks[2 * k + 1] && !bad++) first = m.checks[2 * k];
+        std::uint32_t first = 0;
+        const std::uint32_t bad = changed_blocks(m, m.fixed_base, true, &first);
         if (!bad) continue;
         if (!changed++) {
             char text[160];
-            std::snprintf(text, sizeof text, "; first of them: %s, %u of %u checks differ, the first at 0x%08X", m.name, bad, m.check_count, m.fixed_base + first);
+            std::snprintf(text, sizeof text, "; first of them: %s, %u of the %u-word blocks of its %u checked words differ, the first from 0x%08X", m.name, bad,
+                          kCheckBlock, m.check_count, m.fixed_base + first);
             example = text;
         }
     }
@@ -336,7 +439,7 @@ const char *diagnostic_module(std::uint32_t pc, std::uint32_t &base) {
 
 bool has_code(std::uint32_t pc) {
     const UnitInfo *u = unit_for(pc);
-    if (u && u->entries[(pc - u->base) >> 2] != 0) return true;
+    if (u && unit_entry(u->entries, u->size >> 7, (pc - u->base) >> 2) != 0) return true;
     return instance_for(pc, true) != nullptr;
 }
 
@@ -354,7 +457,7 @@ InterpRange g_forced;
 
 }
 
-#if defined(PS2WII_STRICT_AOT)
+#if defined(PS2_NO_EE_INTERPRETER)
 void read_dispatch_switches() {}
 bool interp_forced_any() { return false; }
 bool interp_forced(std::uint32_t) { return false; }
@@ -405,7 +508,7 @@ void call_quiet(Cpu &c, std::uint32_t target, std::uint32_t depth) {
         c.pc = target;
         [[clang::musttail]] return dispatch(c, 0u, depth);
     }
-#if defined(PS2WII_STRICT_AOT)
+#if defined(PS2_NO_EE_INTERPRETER)
     c.pc = target;
     [[clang::musttail]] return dispatch(c, 0u, depth);
 #else
@@ -417,12 +520,28 @@ void dispatch(Cpu &c, std::uint32_t, std::uint32_t depth) {
     const std::uint32_t pc = c.pc;
     if (pc & kUnwind) return;
     if (pc == kHandlerReturn || pc == kIdle) return;
-#if !defined(PS2WII_STRICT_AOT)
+#if !defined(PS2_NO_EE_INTERPRETER)
     if (g_forced.on && interp_forced(pc)) [[clang::musttail]] return interpret(c, 0u, depth);
 #endif
     const UnitInfo *u = unit_for(pc);
-    const std::uint16_t id = u ? u->entries[(pc - u->base) >> 2] : 0;
+    const std::uint32_t id = u ? unit_entry(u->entries, u->size >> 7, (pc - u->base) >> 2) : 0;
     if (!id) {
+        static const bool full = std::getenv("PS2_WINDOW_FULL") != nullptr;
+        Hit &h = g_hits[(pc >> 2) & (kHits - 1)];
+        if (h.pc == pc) {
+            const ModuleInfo &m = *h.module;
+            bool ok = true;
+            if (m.check_count) ok = spot(m, h.base);
+            if (ok && h.group)
+                for (std::uint32_t k = 0; k < h.group[1]; ++k)
+                    if (ld32(h.base + h.group[2 + 2 * k]) != h.group[3 + 2 * k]) ok = false;
+            if (ok) {
+                c.base = h.base;
+                h.unit->function(c, h.entry, depth);
+                return;
+            }
+            drop_hits();
+        }
 #if defined(PS2WII_STATIC_ONLY)
         for (;;) {
 #else
@@ -432,6 +551,17 @@ void dispatch(Cpu &c, std::uint32_t, std::uint32_t depth) {
                 const std::uint32_t base = m->base;
                 const UnitInfo *mu = nullptr;
                 const std::uint16_t entry = module_entry(*m, pc, mu);
+                if (m->module->fixed_base && !full) {
+                    Hit &keep = g_hits[(pc >> 2) & (kHits - 1)];
+                    keep.pc = pc;
+                    keep.base = base;
+                    keep.module = m->module;
+                    keep.unit = mu;
+                    keep.entry = entry;
+                    keep.group = nullptr;
+                    if (m->soft)
+                        if (const auto at = m->soft->groups.find(pc - base); at != m->soft->groups.end()) keep.group = at->second;
+                }
                 c.base = base;
                 // A tail call, as for the program's own units below: translated code comes here for every jump its unit does not serve, and
                 // a plain call would keep this frame (224 bytes) until the game's function returns. A loop that jumps between a code window and
@@ -447,11 +577,11 @@ void dispatch(Cpu &c, std::uint32_t, std::uint32_t depth) {
             if (translated || !ee::live::translate_missing(pc)) break;
 #endif
         }
-#if defined(PS2WII_STATIC_ONLY) && !defined(PS2WII_STRICT_AOT)
+#if defined(PS2WII_STATIC_ONLY) && !defined(PS2_NO_EE_INTERPRETER)
         // Wii builds have no run-time host compiler. Preserve unknown overlays and generated code by executing them in the EE interpreter.
         [[clang::musttail]] return interpret_from(c, pc, depth);
 #else
-#if !defined(PS2WII_STATIC_ONLY)
+#if !defined(__wii__)
         record_miss(pc);
 #endif
         char reason[64];
@@ -494,6 +624,31 @@ void stop(Cpu &c, std::uint32_t pc, const char *what) {
     std::fprintf(stderr, "[ee] stopped at 0x%08X: %s\n", pc, what);
     halt(what);
     c.pc = pc | kUnwind;
+}
+
+void count_call(std::uint32_t target) {
+    static std::unordered_map<std::uint32_t, std::uint64_t> counts;
+    static const struct AtExit {
+        ~AtExit() {
+            std::vector<std::pair<std::uint64_t, std::uint32_t>> rows;
+            std::uint64_t all = 0;
+            for (const auto &[pc, n] : counts) {
+                rows.push_back({n, pc});
+                all += n;
+            }
+            std::sort(rows.rbegin(), rows.rend());
+            std::fprintf(stderr, "[calls] %llu calls of %zu functions\n", static_cast<unsigned long long>(all), rows.size());
+            for (std::size_t i = 0; i < rows.size() && i < 60; ++i) std::fprintf(stderr, "[calls] %08X %llu\n", rows[i].second, static_cast<unsigned long long>(rows[i].first));
+            // PS2_CALL_COUNTS=<file>: all of them, the most called first, as eerecomp --hot-entries reads them
+            if (const char *path = std::getenv("PS2_CALL_COUNTS")) {
+                if (std::FILE *f = std::fopen(path, "w")) {
+                    for (const auto &[n, pc] : rows) std::fprintf(f, "%08X %llu\n", pc, static_cast<unsigned long long>(n));
+                    std::fclose(f);
+                }
+            }
+        }
+    } at_exit;
+    ++counts[target];
 }
 
 void probe(Cpu &c, std::uint32_t pc) {

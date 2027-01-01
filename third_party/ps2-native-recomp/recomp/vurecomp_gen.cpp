@@ -1,4 +1,5 @@
 #include "vurecomp_gen.hpp"
+#include "vufast_gen.hpp"
 
 #include "ps2/os.hpp"
 #include "ps2/vu_ops.hpp"
@@ -32,11 +33,12 @@ struct Program {
     std::size_t root = 0;      // the recorded program this one comes from: its place in the recording order (a recorded program: its own)
     bool target = false;       // a jump target that no input named
     std::size_t group = 0;     // the file it is written to
+    bool unseen = false;      // Input::unseen
 };
 
 std::uint32_t word(const std::vector<std::uint8_t> &code, std::uint32_t at) {
     std::uint32_t v;
-    std::memcpy(&v, code.data() + (at & (code.size() - 1u)), 4);
+    v = ps2::load<std::uint32_t>(code.data() + (at & (code.size() - 1u)));
     return v;
 }
 
@@ -390,7 +392,7 @@ Upper upper(std::uint32_t hi, bool flags_live, bool exact = false, FlagMode mode
 }
 
 std::string lanes_copy(unsigned dest, const std::string &to, const std::string &from_qword) {
-    if (dest == 0xF) return std::format("std::memcpy(&{}, {}, 16); ", to, from_qword);
+    if (dest == 0xF) return std::format("vu_load128({}, {}); ", to, from_qword);
     if (dest == 0) return {};
     // A few lanes of a register: one blend of the whole register. Separate 4-byte stores into the register would make the next
     // 16-byte read of it wait until they have all reached the cache (no store forwarding from several small stores to one big load).
@@ -398,10 +400,10 @@ std::string lanes_copy(unsigned dest, const std::string &to, const std::string &
 }
 
 std::string lanes_store(unsigned dest, const std::string &qword_expr, const std::string &from) {
-    if (dest == 0xF) return std::format("std::memcpy({}, &{}, 16); ", qword_expr, from);
+    if (dest == 0xF) return std::format("vu_store128({}, {}); ", qword_expr, from);
     std::string s;
     for (int i = 0; i < 4; ++i)
-        if (lane(dest, i)) s += std::format("store({} + {}, static_cast<std::uint32_t>({}.w[{}])); ", qword_expr, i * 4, from, i);
+        if (lane(dest, i)) s += std::format("vu_st32({} + {}, {}.w[{}]); ", qword_expr, i * 4, from, i);
     return s;
 }
 
@@ -500,13 +502,13 @@ Lower lower(std::uint32_t w, std::uint32_t pc, std::uint32_t code_mask = kMask, 
         case 0x3E:
             for (int i = 0; i < 4; ++i)
                 if (lane(dest, i)) {
-                    c = std::format("{{ std::uint16_t v; std::memcpy(&v, qword(mem, r.vi[{}]) + {}, 2); set_vi(r, {}, v); }} ", is, i * 4, it);
+                    c = std::format("set_vi(r, {2}, vu_ld16(qword(mem, r.vi[{0}]) + {1})); ", is, i * 4, it);
                     break;
                 }
             break;
         case 0x3F:
             c = std::format("{{ std::uint8_t *q = qword(mem, r.vi[{}]); const std::uint32_t v = r.vi[{}]; ", is, it);
-            for (int i = 0; i < 4; ++i) if (lane(dest, i)) c += std::format("std::memcpy(q + {}, &v, 4); ", i * 4);
+            for (int i = 0; i < 4; ++i) if (lane(dest, i)) c += std::format("vu_st32(q + {}, v); ", i * 4);
             c += "} ";
             break;
         case 0x40:
@@ -559,13 +561,13 @@ Lower lower(std::uint32_t w, std::uint32_t pc, std::uint32_t code_mask = kMask, 
     case 0x04:
         for (int i = 0; i < 4; ++i)
             if (lane(dest, i)) {
-                c = std::format("{{ std::uint16_t v; std::memcpy(&v, qword(mem, r.vi[{}] + {}u) + {}, 2); set_vi(r, {}, v); }} ", is, static_cast<std::uint32_t>(imm11), i * 4, it);
+                c = std::format("set_vi(r, {3}, vu_ld16(qword(mem, r.vi[{0}] + {1}u) + {2})); ", is, static_cast<std::uint32_t>(imm11), i * 4, it);
                 break;
             }
         break;
     case 0x05:
         c = std::format("{{ std::uint8_t *q = qword(mem, r.vi[{}] + {}u); const std::uint32_t v = r.vi[{}]; ", is, static_cast<std::uint32_t>(imm11), it);
-        for (int i = 0; i < 4; ++i) if (lane(dest, i)) c += std::format("std::memcpy(q + {}, &v, 4); ", i * 4);
+        for (int i = 0; i < 4; ++i) if (lane(dest, i)) c += std::format("vu_st32(q + {}, v); ", i * 4);
         c += "} ";
         break;
     case 0x08: c = std::format("set_vi(r, {}, r.vi[{}] + {}u); ", it, is, imm15); break;
@@ -1042,7 +1044,8 @@ std::string generate(const Program &p0, std::string &name, const std::vector<Pro
     // Unit 1: the program is a body that every float instruction lives in, and a small function around it that sets the rounding
     // toward zero and the "denormals are zero" bit of the processor for the body (when the program has float arithmetic at all) and
     // does a hop to the interpreter after it.
-    const std::string head = !lazy ? std::format("void {}(Vu0Regs &r, std::uint8_t *mem) {{\n", name)
+    // (VU1's registers are the floats here: vu_ops.hpp, floats1)
+    const std::string head = !lazy ? std::format("void {}(Vu0Regs &r, std::uint8_t *mem) {{\n{}", name, p.unit == 1 ? "    vu::floats1();\n" : "")
                              : any_arith ? std::format("PS2_VU_BODY void {}_b(Vu0Regs &r, std::uint8_t *mem, VuDaz &daz, std::uint32_t &hop) {{\n    (void)daz;\n", name)
                                          : std::format("static inline __attribute__((always_inline)) void {}_b(Vu0Regs &r, std::uint8_t *mem, std::uint32_t &hop) {{\n", name);
     // The MAC flags worked out where they are read (vu-sticky): for VU1 programs that read the MAC flags but not the status. The
@@ -1290,7 +1293,7 @@ std::string generate(const Program &p0, std::string &name, const std::vector<Pro
     const std::string pad = any_arith ? "        " : "    ";
     const std::string run = !sticky_split ? std::format("{}_b({});", name, args)
                                           : std::format("if ((r.status & 0xC0u) == 0xC0u) {0}_b<false>({1});\n{2}else {0}_c({1});", name, args, pad);
-    o += std::format("void {0}(Vu0Regs &r, std::uint8_t *mem) {{\n    std::uint32_t hop = kNoHop;\n    {1}\n    if (hop != kNoHop) vu::interpret(1, hop);\n}}\n\n", name,
+    o += std::format("void {0}(Vu0Regs &r, std::uint8_t *mem) {{\n    vu::floats1();\n    std::uint32_t hop = kNoHop;\n    {1}\n    if (hop != kNoHop) vu::interpret(1, hop);\n}}\n\n", name,
                      !any_arith ? run : sticky_split ? std::format("{{\n        VuDaz daz;\n        {}\n    }}", run) : std::format("{{ VuDaz daz; {} }}", run));
     return o;
 }
@@ -1309,7 +1312,8 @@ namespace ps2::vurecomp {
 // 23: adds, subtracts and multiplies round toward zero as the console does (#128).
 // 24: XGKICK executes after a 1-instruction delay so a store in its delay slot completes first.
 // 25: explicit VU0 and VU1 fallthrough across the micro-memory boundary.
-const char *const kGeneratorVersion = "vurecomp 25";
+// 26: the unit's data memory and the registers' lanes through the helpers of cpu.hpp, right on a big-endian host too.
+const char *const kGeneratorVersion = "vurecomp 26";
 
 // The key a program is built and found under, worked out from its code: VU0 keeps program_key (the address counts), VU1 has program_key_moved
 // (the same code at any address is one program). A recording of the old kind (VU1, its name holds a key that counted the address) is a
@@ -1344,14 +1348,18 @@ Result generate_files(std::vector<Input> inputs, const fs::path &out_dir, std::u
             continue;
         }
         p.key = key;
+        p.unseen = in.unseen && p.unit == 1;
         if (ps2::vu::branch_in_delay_slot(p.code.data(), kMask, p.entry)) continue;
         const auto [at, fresh] = recorded_keys.emplace(std::make_pair(p.unit, p.key), programs.size());
         if (fresh) programs.push_back(std::move(p));
-        else if (better_copy(p, programs[at->second])) programs[at->second] = std::move(p);
+        else if (p.unseen != programs[at->second].unseen ? !p.unseen : better_copy(p, programs[at->second])) programs[at->second] = std::move(p);
     }
     std::set<std::pair<int, std::uint64_t>> keys;
     for (const Program &p : programs) keys.emplace(p.unit, p.key);
     const std::size_t recorded = programs.size();
+    // (what a recorded program jumps to is as good as recorded: those first, each found one's jumps with its own file)
+    std::stable_sort(programs.begin(), programs.end(), [](const Program &a, const Program &b) { return a.unseen < b.unseen; });
+    for (std::size_t i = 0; i < recorded; ++i) recorded_keys[{programs[i].unit, programs[i].key}] = i;
     // A tool run gives every input the time it was recorded: the files are then made so that a later recording changes the last files only
     // (below). Without a time (live compiling, the tests) the programs are sorted by key as before.
     const bool recorded_order = std::any_of(programs.begin(), programs.end(), [](const Program &p) { return p.order != 0; });
@@ -1359,6 +1367,7 @@ Result generate_files(std::vector<Input> inputs, const fs::path &out_dir, std::u
         std::vector<std::size_t> by_time(recorded);
         for (std::size_t i = 0; i < recorded; ++i) by_time[i] = i;
         std::sort(by_time.begin(), by_time.end(), [&](std::size_t a, std::size_t b) {
+            if (programs[a].unseen != programs[b].unseen) return programs[b].unseen;
             return programs[a].order != programs[b].order ? programs[a].order < programs[b].order : programs[a].key < programs[b].key;
         });
         for (std::size_t rank = 0; rank < recorded; ++rank) programs[by_time[rank]].root = rank;
@@ -1377,7 +1386,13 @@ Result generate_files(std::vector<Input> inputs, const fs::path &out_dir, std::u
         for (std::uint32_t target : targets) {
             const std::uint64_t key = key_of(programs[i].unit, programs[i].code, target);
             if (ps2::vu::branch_in_delay_slot(programs[i].code.data(), kMask, target)) continue;
-            if (keys.emplace(programs[i].unit, key).second) programs.push_back(Program{key, target, programs[i].code, programs[i].unit, programs[i].order, programs[i].root, true});
+            if (keys.emplace(programs[i].unit, key).second) {
+                programs.push_back(Program{key, target, programs[i].code, programs[i].unit, programs[i].order, programs[i].root, true});
+                programs.back().unseen = programs[i].unseen;
+            } else if (const auto at = recorded_keys.find({programs[i].unit, key}); at != recorded_keys.end() && !programs[i].unseen && programs[at->second].unseen) {
+                programs[at->second].unseen = false;
+                programs[at->second].root = programs[i].root;
+            }
         }
     }
     if (recorded_order) {
@@ -1397,7 +1412,18 @@ Result generate_files(std::vector<Input> inputs, const fs::path &out_dir, std::u
     for (const Program &q : programs)
         if (q.unit == 0) vu0_peers.push_back(q);
     for (std::size_t i = 0; i < programs.size(); ++i) {
-        std::string name, body = generate(programs[i], name, &vu0_peers, strict_aot);
+        std::string name, body;
+        if (g_fast) {
+            // the fast generator: VU1 programs with the host's floats; what it cannot do stays with the interpreter
+            std::string why;
+            body = generate_fast(programs[i].code, programs[i].entry, programs[i].key, programs[i].unit, name, why);
+            if (name.empty()) {
+                std::fprintf(stderr, "vu%d %016llX at %04X: left to the interpreter (%s)\n", programs[i].unit, static_cast<unsigned long long>(programs[i].key), programs[i].entry, why.c_str());
+                continue;
+            }
+        } else {
+            body = generate(programs[i], name, &vu0_peers, strict_aot);
+        }
         if (name.empty()) {
             std::fprintf(stderr, "vu%d %016llX at %04X: unsupported control flow, instruction, or pipeline plan%s\n", programs[i].unit,
                          static_cast<unsigned long long>(programs[i].key), programs[i].entry, strict_aot ? "; rejected for strict AOT" : "; using interpreter");
@@ -1423,13 +1449,17 @@ Result generate_files(std::vector<Input> inputs, const fs::path &out_dir, std::u
         if (std::ifstream in(path, std::ios::binary); in) before.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
         if (before != text || !fs::exists(path)) std::ofstream(path, std::ios::binary) << text;
     };
-    std::map<std::size_t, std::string> files;
-    for (std::size_t i = 0; i < programs.size(); ++i) files[programs[i].group] += bodies[i];
-    for (const auto &[group, bodies_text] : files) {
-        std::string text = "#include \"ps2/vu_ops.hpp\"\n#include <cstdio>\n\nnamespace gen {\n\nusing namespace ps2;\nusing namespace ps2::vuops;\n\n";
+    std::map<std::pair<bool, std::size_t>, std::string> files;
+    std::size_t first_unseen = ~std::size_t{0};
+    for (const Program &p : programs)
+        if (p.unseen) first_unseen = std::min(first_unseen, p.group);
+    for (std::size_t i = 0; i < programs.size(); ++i) files[{programs[i].unseen, programs[i].group - (programs[i].unseen ? first_unseen : 0)}] += bodies[i];
+    for (const auto &[which, bodies_text] : files) {
+        std::string text = g_fast ? "#include \"ps2/vu_fast.hpp\"\n\nnamespace gen {\n\nusing namespace ps2;\nusing namespace ps2::vufast;\n\n"
+                                  : "#include \"ps2/vu_ops.hpp\"\n#include <cstdio>\n\nnamespace gen {\n\nusing namespace ps2;\nusing namespace ps2::vuops;\n\n";
         text += bodies_text;
         text += "}\n";
-        put(std::format("vu1_{:03}.cpp", group), text);
+        put(std::format("vu1_{}{:03}.cpp", which.first ? "unseen_" : "", which.second), text);
     }
     std::string table = "#include \"ps2/vu_ops.hpp\"\n\nnamespace gen {\n";
     for (const auto &n : names) table += std::format("void {}(ps2::Vu0Regs &r, std::uint8_t *mem);\n", n);

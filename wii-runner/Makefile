@@ -1,9 +1,16 @@
 ROOT := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))/..)
 .DEFAULT_GOAL := all
 PS2WII_BUILD_ROOT ?= $(ROOT)/build
+ifeq ($(OS),Windows_NT)
 DEVKITPRO ?= C:/devkitPro
-DEVKITPPC ?= $(DEVKITPRO)/devkitPPC
 PYTHON ?= python
+EXE := .exe
+else
+DEVKITPRO ?= /opt/devkitpro
+PYTHON ?= python3
+EXE :=
+endif
+DEVKITPPC ?= $(DEVKITPRO)/devkitPPC
 # Keep the reservation in sync with include/ps2wii/overlay_config.hpp.
 PS2WII_OVERLAY_SLOT_BASE ?= 0x922E0000
 PS2WII_OVERLAY_SLOT_BYTES ?= 17825792
@@ -101,7 +108,10 @@ endif
 
 RUNTIME_SOURCES += $(RUNTIME)/src/iop/cpu_aot.cpp
 
-RUNTIME_OBJECTS := $(patsubst $(ROOT)/%.cpp,$(BUILD_DIR)/%.o,$(RUNTIME_SOURCES))
+# The sound chip's mixing in paired singles (runtime/src/iop/spu2.cpp, the float path).
+RUNTIME_ASM := $(ROOT)/wii/iop/spu2_mix_wii.S
+
+RUNTIME_OBJECTS := $(patsubst $(ROOT)/%.cpp,$(BUILD_DIR)/%.o,$(RUNTIME_SOURCES)) $(patsubst $(ROOT)/%.S,$(BUILD_DIR)/%.o,$(RUNTIME_ASM))
 GAME_OBJECTS := $(wildcard $(PS2WII_GAME_OBJECTS)/*.o)
 
 # Recorded VU microprograms are translated ahead of time by vurecomp and then
@@ -142,7 +152,7 @@ IOP_GENERATED_SOURCES := $(filter-out $(PS2WII_IOP_GENERATED)/iop_table.cpp,$(wi
 IOP_GENERATED_OBJECTS := $(patsubst $(PS2WII_IOP_GENERATED)/%.cpp,$(BUILD_DIR)/iop-generated/%.o,$(IOP_GENERATED_SOURCES))
 endif
 
-RUNNER_SOURCES := $(ROOT)/wii-runner/main.cpp $(ROOT)/wii-runner/atomic64.cpp $(ROOT)/wii-input/src/input.cpp
+RUNNER_SOURCES := $(ROOT)/wii-runner/main.cpp $(ROOT)/wii-runner/sound.cpp $(ROOT)/wii-runner/atomic64.cpp $(ROOT)/wii-input/src/input.cpp
 ifeq ($(BOOT_DIAGNOSTICS),1)
 RUNNER_SOURCES += $(ROOT)/wii-runner/vector_probe.cpp
 endif
@@ -150,6 +160,8 @@ ifeq ($(strip $(PS2WII_IOP_GENERATED)),)
 RUNNER_SOURCES += $(ROOT)/wii-runner/iop_aot_stub.cpp
 endif
 RUNNER_OBJECTS := $(patsubst $(ROOT)/%.cpp,$(BUILD_DIR)/%.o,$(RUNNER_SOURCES))
+# Around libfat's cache of the SD card, which loses writes without it (the file says how).
+RUNNER_OBJECTS += $(BUILD_DIR)/wii/wl/platform/wii/sd_cache_split.o
 
 ifeq ($(CODE_OVERLAYS),1)
 GAME_OBJECTS := $(wildcard $(PS2WII_GAME_OBJECTS)/unit_*.o) $(PS2WII_GAME_OBJECTS)/table.o
@@ -185,6 +197,14 @@ $(BUILD_DIR)/%.o: $(ROOT)/%.cpp
 	@mkdir -p $(dir $@)
 	$(CXX) $(MACHDEP) $(WII_CXXFLAGS) -c $< -o $@
 
+$(BUILD_DIR)/%.o: $(ROOT)/%.c
+	@mkdir -p $(dir $@)
+	$(DEVKITPPC)/bin/powerpc-eabi-gcc $(MACHDEP) -O2 -ffunction-sections -I$(DEVKITPRO)/libogc/include -c $< -o $@
+
+$(BUILD_DIR)/%.o: $(ROOT)/%.S
+	@mkdir -p $(dir $@)
+	$(CXX) $(MACHDEP) -x assembler-with-cpp -c $< -o $@
+
 $(BUILD_DIR)/third_party/ps2-native-recomp/runtime/src/system.o: $(RUNTIME)/src/quick_keys.inc
 $(BUILD_DIR)/third_party/ps2-native-recomp/runtime/src/system.o $(BUILD_DIR)/third_party/ps2-native-recomp/runtime/src/disc.o $(BUILD_DIR)/wii-runner/overlay_runtime.o: $(ROOT)/wii-runner/include/ps2wii/activity.hpp
 $(BUILD_DIR)/third_party/ps2-native-recomp/runtime/src/kernel.o $(BUILD_DIR)/third_party/ps2-native-recomp/runtime/src/system.o: $(RUNTIME)/src/kernel.hpp
@@ -193,6 +213,7 @@ $(BUILD_DIR)/wii-runner/vector_probe.o: $(RUNTIME)/include/ps2/vu.hpp
 $(BUILD_DIR)/wii-runner/main.o: $(ROOT)/wii-runner/include/ps2wii/trace_history.hpp
 $(BUILD_DIR)/wii-runner/main.o: $(ROOT)/wii-runner/include/ps2wii/vu_recording.hpp
 $(BUILD_DIR)/wii-runner/main.o: $(ROOT)/wii-input/include/ps2wii/controls.hpp
+$(BUILD_DIR)/wii-runner/main.o $(BUILD_DIR)/wii-runner/sound.o: $(ROOT)/wii-runner/include/ps2wii/sound.hpp $(ROOT)/wii-runner/include/ps2wii/sound_ring.hpp
 $(BUILD_DIR)/wii-runner/main.o $(BUILD_DIR)/wii-input/src/input.o: $(ROOT)/wii-input/include/ps2wii/input.hpp
 
 $(BUILD_DIR)/vu-generated/%.o: $(PS2WII_VU_GENERATED)/%.cpp
@@ -234,7 +255,7 @@ $(OBJECTS_RESPONSE): $(OBJECTS)
 
 $(TARGET).elf: $(OBJECTS_RESPONSE)
 	@mkdir -p $(dir $@)
-	$(CXX) $(MACHDEP) @$(OBJECTS_RESPONSE) $(if $(filter 1,$(CODE_OVERLAYS)),@$(OVERLAY_KEEP_FILE),) -Wl,--gc-sections -Wl,-Map,$(TARGET).map -L$(LIBOGC_LIB) $(WII_LIBS) -o $@
+	$(CXX) $(MACHDEP) @$(OBJECTS_RESPONSE) $(if $(filter 1,$(CODE_OVERLAYS)),@$(OVERLAY_KEEP_FILE),) -Wl,--gc-sections -Wl,--wrap=dvmDiscCacheCreate -Wl,-Map,$(TARGET).map -L$(LIBOGC_LIB) $(WII_LIBS) -o $@
 
 $(TARGET).dol: $(ROOT)/wii-runner/package_dol.py
 
@@ -247,7 +268,7 @@ $(BUILD_DIR)/.overlay-config: FORCE_BUILD_CONFIG
 	$(PYTHON) $(ROOT)/wii-runner/write_build_config.py "$@" --overlays
 
 $(OVERLAY_PACKAGE)/build-report.json: $(TARGET).elf $(ROOT)/ps2wii.py $(PS2WII_OVERLAY_PLAN)/overlay-plan.json $(BUILD_DIR)/.overlay-config $(PS2WII_OVERLAY_PROFILES)
-	$(PYTHON) $(ROOT)/ps2wii.py build-overlays $(PS2WII_OVERLAY_PLAN)/overlay-plan.json $(PS2WII_GAME_OBJECTS) --resident-elf $(TARGET).elf --linker $(DEVKITPPC)/bin/powerpc-eabi-ld.exe --objcopy $(DEVKITPPC)/bin/powerpc-eabi-objcopy.exe --slot-base $(PS2WII_OVERLAY_SLOT_BASE) --slot-bytes $(PS2WII_OVERLAY_SLOT_BYTES) $(foreach profile,$(PS2WII_OVERLAY_PROFILES),--profile $(profile)) --output $(OVERLAY_PACKAGE)
+	$(PYTHON) $(ROOT)/ps2wii.py build-overlays $(PS2WII_OVERLAY_PLAN)/overlay-plan.json $(PS2WII_GAME_OBJECTS) --resident-elf $(TARGET).elf --linker $(DEVKITPPC)/bin/powerpc-eabi-ld$(EXE) --objcopy $(DEVKITPPC)/bin/powerpc-eabi-objcopy$(EXE) --slot-base $(PS2WII_OVERLAY_SLOT_BASE) --slot-bytes $(PS2WII_OVERLAY_SLOT_BYTES) $(foreach profile,$(PS2WII_OVERLAY_PROFILES),--profile $(profile)) --output $(OVERLAY_PACKAGE)
 
 all: $(OVERLAY_PACKAGE)/build-report.json
 endif

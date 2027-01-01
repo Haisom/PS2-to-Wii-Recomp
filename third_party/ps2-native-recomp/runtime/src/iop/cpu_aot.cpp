@@ -8,6 +8,10 @@
 
 namespace ps2::iop {
 
+// Each entry is compared with the word in memory before it runs, so a write needs no note here (the interpreter's blocks do).
+void ram_written(std::uint32_t, std::uint32_t) {}
+
+
 alignas(64) std::uint8_t g_ram[kRamSize + 16];
 Cpu g_cpu;
 

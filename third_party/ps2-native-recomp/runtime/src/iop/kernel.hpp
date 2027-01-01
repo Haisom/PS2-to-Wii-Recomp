@@ -1,5 +1,7 @@
 #pragma once
 
+#include "ps2/state.hpp"
+
 #include "iop.hpp"
 
 #include <cstdint>
@@ -50,6 +52,9 @@ extern int g_nesting;
 extern bool g_nested_done;
 // asked after every IOP instruction, so inline
 inline bool switch_pending() { return g_switch || (g_nesting && g_nested_done); }
+// Set by a library function that finds its caller waiting in a loop for time to pass (timrman's GetTimerCounter): the
+// interpreter gives up what is left of its time slice, which is all such a loop does with it.
+extern bool g_wait_slice;
 
 std::uint64_t now();
 std::uint64_t usec_to_cycles(std::uint64_t usec);
@@ -75,6 +80,7 @@ struct Job {
     std::uint32_t kind = kJobNone;
     std::uint32_t a = 0, b = 0, c = 0, d = 0;
 };
+inline void state_swap(Job &v) { ps2::state::swap_fields(v.kind, v.a, v.b, v.c, v.d); }
 using JobHandler = void (*)(const Job &);
 void register_job(std::uint32_t kind, JobHandler handler);
 void schedule(std::uint64_t at, const Job &job);

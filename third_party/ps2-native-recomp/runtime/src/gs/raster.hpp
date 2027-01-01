@@ -13,5 +13,9 @@ struct Probe {
 };
 extern Probe g_probe;
 void draw(const State &s, const Vertex *v, int count);
+// Sprites and triangles in the common states are drawn a row at a time, with the same bytes left in GS memory as a pixel at a time.
+// Off: every pixel through the general code, here and in display() (PS2_GS_GENERAL=1 in the environment too).
+void set_fast(bool on);
+bool fast_enabled();
 
 }

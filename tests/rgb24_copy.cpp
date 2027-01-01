@@ -12,6 +12,7 @@ static std::uint32_t table[32][64];
 static unsigned visits;
 
 std::uint8_t *memory() { return ram.data(); }
+const Swizzle &swizzle() { std::abort(); }  // (the row-wise paths are off here: tests/runtime/gs_fast.cpp)
 void mip_levels(const Context &, std::uint32_t *, std::uint32_t *) {}
 
 std::uint32_t address32_page_row(std::uint32_t bp, std::uint32_t bw, std::uint32_t x, std::uint32_t y,
@@ -294,6 +295,7 @@ static void check_blend_weights() {
 }
 
 int main() {
+    ps2::gs::raster::set_fast(false);
     for (unsigned y = 0; y < 32; ++y)
         for (unsigned x = 0; x < 64; ++x) table[y][x] = ((x * 32 + y) ^ 731u) * 4;
     unsigned seed = 17;

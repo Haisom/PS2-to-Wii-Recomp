@@ -75,10 +75,10 @@ bool FileLock::take(const std::string &file, bool &busy, std::string &why) {
     }
     handle_ = reinterpret_cast<std::intptr_t>(h);
     return true;
-#elif defined(__EMSCRIPTEN__) || defined(GEKKO)
+#elif defined(__EMSCRIPTEN__) || defined(__wii__) || defined(GEKKO)
     (void)file;
     (void)why;
-    handle_ = 0;  // one page, one run: nothing to lock against
+    handle_ = 0;  // one page (or one console), one run: nothing to lock against
     return true;
 #else
     const int fd = ::open(file.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
@@ -103,7 +103,7 @@ void FileLock::release() {
     if (handle_ == -1) return;
 #ifdef _WIN32
     CloseHandle(reinterpret_cast<HANDLE>(handle_));
-#elif !defined(__EMSCRIPTEN__) && !defined(GEKKO)
+#elif !defined(__EMSCRIPTEN__) && !defined(__wii__) && !defined(GEKKO)
     ::close(static_cast<int>(handle_));
 #endif
     handle_ = -1;

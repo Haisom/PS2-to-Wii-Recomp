@@ -22,6 +22,28 @@ The [glossary](https://github.com/Haisom/PS2-to-Wii-Recomp/wiki/Glossary) explai
 - Converter interface text must be localizable. Do not place translations or game-provided text in conversion inputs or generated game data.
 
 
+## Development container
+
+[`docker/Dockerfile`](docker/Dockerfile) holds every tool the project needs: a C++20 compiler, CMake, Ninja, Python, the big-endian PowerPC Linux compiler with QEMU, and devkitPPC with libogc. It works the same on Linux, macOS and Windows (WSL 2), and nothing else has to be installed. Build it once from the top of the repository:
+
+```bash
+docker build -t ps2wii-dev docker
+```
+
+Run every public check, including a link of a synthetic Wii program:
+
+```bash
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/work" ps2wii-dev
+```
+
+Open a shell with the tools:
+
+```bash
+docker run --rm -it --user "$(id -u):$(id -g)" -v "$PWD:/work" ps2wii-dev bash
+```
+
+The image contains no project sources, game data or firmware. To convert a disc you own, mount its folder read-only and a private output folder outside the repository, for example `-v /path/to/discs:/discs:ro -v /path/to/private:/private`.
+
 ## Changes and checks
 
 See the [contribution guide](https://github.com/Haisom/PS2-to-Wii-Recomp/wiki/Contributing) for synthetic checks, private diagnostics and reporting standards. Update the [wiki](https://github.com/Haisom/PS2-to-Wii-Recomp/wiki) when behavior changes.

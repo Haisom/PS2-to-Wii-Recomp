@@ -71,11 +71,19 @@ std::uint32_t stream_full() {
 std::uint64_t delay(std::uint32_t sectors) { return usec_to_cycles(400) + static_cast<std::uint64_t>(sectors) * usec_to_cycles(200); }
 
 void read_to_ee(std::uint32_t sector, std::uint32_t count, std::uint32_t dst) {
-    std::vector<std::uint8_t> data(static_cast<std::size_t>(count) * disc::kSector);
-    disc::read(sector, count, data.data());
+    // (64 KB at a time: a game reads megabytes with one call, Tekken 5 a thousand sectors as it starts, and a host
+    // with a small heap has no block of that size to hold them on their way)
+    constexpr std::uint32_t kAtOnce = 32;
+    std::vector<std::uint8_t> data(static_cast<std::size_t>(std::min(count, kAtOnce)) * disc::kSector);
     const std::uint32_t at = dst & (ps2::kRamSize - 1);
-    std::memcpy(ps2::g_ram + at, data.data(), std::min<std::size_t>(data.size(), ps2::kRamSize - at));
-    ps2::watch_span(at, static_cast<std::uint32_t>(std::min<std::size_t>(data.size(), ps2::kRamSize - at)), "cdvd:read");
+    const std::size_t whole = std::min<std::size_t>(static_cast<std::size_t>(count) * disc::kSector, ps2::kRamSize - at);
+    for (std::uint32_t done = 0; done < count; done += kAtOnce) {
+        const std::uint32_t now = std::min(count - done, kAtOnce);
+        disc::read(sector + done, now, data.data());
+        const std::size_t offset = static_cast<std::size_t>(done) * disc::kSector;
+        if (offset < whole) std::memcpy(ps2::g_ram + at + offset, data.data(), std::min<std::size_t>(static_cast<std::size_t>(now) * disc::kSector, whole - offset));
+    }
+    ps2::watch_span(at, static_cast<std::uint32_t>(whole), "cdvd:read");
 }
 
 }
@@ -100,9 +108,7 @@ void install_cdvdfsv() {
             schedule(now() + usec_to_cycles(1000), j);
             return;
         }
-        std::vector<std::uint8_t> data(static_cast<std::size_t>(j.b) * disc::kSector);
-        disc::read(j.a, j.b, data.data());
-        for (std::size_t i = 0; i < data.size(); ++i) write8(j.c + static_cast<std::uint32_t>(i), data[i]);
+        read_disc_to(j.c, j.a, j.b);
         sif::complete_call(0x80000595u);
     });
     sif::register_hle_server(0x80000592u, [](std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t ret, std::uint32_t ret_size) {

@@ -35,6 +35,12 @@ def ee_pipeline(run, temp, cxx):
         "-I", native / "recomp", *(native / "recomp" / (s + ".cpp") for s in sources),
         native / "runtime/src/os.cpp", "-o", compiler, *(["-lshell32"] if os.name == "nt" else []))
 
+    # Cases that once translated wrongly, and the disc tools: each a program of its own (tests/converter).
+    for test in sorted((ROOT / "tests/converter").glob("*.py")):
+        print(f"Run {test.name}", flush=True)
+        takes_compiler = "--recompiler" in test.read_text(encoding="utf-8")
+        run(sys.executable, test, *(["--recompiler", compiler] if takes_compiler else [compiler] if test.stem == "live_image" else []))
+
     iso, workspace, generated = temp / "ee.iso", temp / "workspace", temp / "ee-generated"
     run(sys.executable, "tests/ee_disc.py", iso)
     run(sys.executable, "ps2wii.py", "scaffold", iso, "-o", workspace)
@@ -80,7 +86,7 @@ def runtime_checks(run, temp, cxx):
         if source.stem == "vu_wrap":
             recomp = native.parent / "recomp"
             extra = ["-I", native / "include", "-I", native / "src", "-I", recomp,
-                     recomp / "vurecomp_gen.cpp"]
+                     recomp / "vurecomp_gen.cpp", recomp / "vufast_gen.cpp"]
         run(cxx, "-std=c++20", "-UNDEBUG", "-I", "wii-runner/include",
             "-I", "wii-input/include", source, *extra, "-o", binary)
         if source.stem == "vu_wrap":
@@ -106,6 +112,7 @@ def main():
         temp = Path(directory)
         env = dict(os.environ, TMP=directory, TEMP=directory, TMPDIR=directory)
         env.pop("PS2WII_CATALOG", None)
+        env["CXX"] = args.cxx
 
         def run(*command, timeout=None):
             result = subprocess.run(command, cwd=ROOT, env=env, stdout=subprocess.PIPE,

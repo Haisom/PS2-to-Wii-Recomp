@@ -10,6 +10,7 @@ set(PS2NR_ROOT "${CMAKE_CURRENT_LIST_DIR}/../../third_party/ps2-native-recomp")
 add_executable(vurecomp
     "${PS2NR_ROOT}/recomp/vurecomp.cpp"
     "${PS2NR_ROOT}/recomp/vurecomp_gen.cpp"
+    "${PS2NR_ROOT}/recomp/vufast_gen.cpp"
     "${PS2NR_ROOT}/runtime/src/os.cpp"
 )
 target_include_directories(vurecomp PRIVATE

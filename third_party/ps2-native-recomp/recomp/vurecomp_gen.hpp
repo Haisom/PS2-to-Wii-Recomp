@@ -23,6 +23,9 @@ struct Input {
     // recording order, so recording more programs changes the last files and leaves the earlier ones as they were: the tool gives the time
     // of the .bin file. Without times (live compiling) the programs are sorted by key and cut into files in that order.
     std::uint64_t order = 0;
+    // A program no run has sent (found in a game's memory, vurecomp --vu1-unseen): written to files of their own, vu1_unseen_<n>.cpp,
+    // for a build that keeps what seldom runs out of the way. One that is also recorded, or that a recorded one jumps to, is not.
+    bool unseen = false;
 };
 
 struct Result {

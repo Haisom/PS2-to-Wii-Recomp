@@ -1,3 +1,4 @@
+#include "ps2wii/sound.hpp"
 #include "ps2wii/input.hpp"
 #include "ps2wii/controls.hpp"
 #include "ps2wii/vu_recording.hpp"
@@ -745,6 +746,7 @@ int main(int, char **) {
         print_error(message.c_str());
     }
     trace_stage("elf_load_succeeded");
+    trace_stage(ps2wii::sound::start() ? "sound_started" : "sound_unavailable");
     // Persist a pre-run checkpoint while no guest thread can touch the SD/USB FAT volume.
     flush_trace_file();
     trace_stage("render_thread_start_begin");
@@ -963,6 +965,10 @@ int main(int, char **) {
                 char stage[96];
                 std::snprintf(stage, sizeof stage, "guest_progress frame=%u pc=%08X dispatch=%u rendered=%u",
                               guest_frame, guest_pc, guest_heartbeat, rendered_frames);
+                trace_stage(stage);
+                const auto sound = ps2wii::sound::counts();
+                std::snprintf(stage, sizeof stage, "sound missing=%u dropped=%u", static_cast<unsigned>(sound.missing),
+                              static_cast<unsigned>(sound.dropped));
                 trace_stage(stage);
                 last_guest_frame = guest_frame;
                 last_guest_pc = guest_pc;

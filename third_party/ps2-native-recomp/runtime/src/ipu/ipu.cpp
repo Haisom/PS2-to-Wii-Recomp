@@ -6,6 +6,7 @@
 #include "../hw.hpp"
 
 #include "ps2/os.hpp"
+#include "ps2/spans.hpp"
 #include "ps2/state.hpp"
 #include "ps2/system.hpp"
 
@@ -145,9 +146,13 @@ bool pull() {
     return true;
 }
 
+// (a host decoder of a game's movie library, which a title may bring: when the input runs dry it has the game send more, as
+// the library's own code would; false when there is no more)
+bool (*g_refill)() = nullptr;
+
 bool have_slow(std::size_t bits) {
     while (g_in.size() * 8 < g_bit + bits)
-        if (!pull()) return false;
+        if (!pull() && !(g_refill && g_refill())) return false;
     return true;
 }
 
@@ -284,8 +289,7 @@ inline std::uint64_t window(std::size_t bit) {
     const std::size_t byte = bit >> 3;
     std::uint64_t v;
     if (byte + 8 <= g_in.size()) [[likely]] {
-        std::memcpy(&v, g_in.data() + byte, 8);
-        v = __builtin_bswap64(v);
+        v = bswap(load<std::uint64_t>(g_in.data() + byte));  // the stream's bytes, first byte on top
     } else {
         v = 0;
         for (std::size_t i = 0; i < 8; ++i) v = (v << 8) | (byte + i < g_in.size() ? g_in[byte + i] : 0u);
@@ -451,7 +455,7 @@ void convert_block(const std::uint8_t *raw, std::uint8_t *dst) {
                 else if (r < th1 && g < th1 && b < th1) a = 0x40;
                 if constexpr (Rgb16) {
                     const std::uint16_t p = static_cast<std::uint16_t>((r >> 3) | ((g >> 3) << 5) | ((b >> 3) << 10) | (a & 0x80 ? 0x8000 : 0));
-                    std::memcpy(dst, &p, 2);
+                    store<std::uint16_t>(dst, p);
                     dst += 2;
                 } else {
                     dst[0] = static_cast<std::uint8_t>(r);
@@ -516,9 +520,18 @@ void convert_block_avx2(const std::uint8_t *raw, std::uint8_t *dst) {
 }
 #endif
 
-void convert(const std::uint8_t *raw, bool rgb16) {
+// Room for `more` bytes behind what the output holds: taken a piece at a time, not doubled as a vector grows (a
+// picture's decoding waits when 128 KB are held, run_idec; where memory is short there is no room for a megabyte
+// beside the two it would grow into).
+inline std::size_t out_room(std::size_t more) {
     const std::size_t at = g_out.size();
-    g_out.resize(at + (rgb16 ? 512 : 1024));
+    if (g_out.capacity() < at + more) g_out.reserve(std::max<std::size_t>(at + more, g_out.capacity() + (160u << 10)));
+    g_out.resize(at + more);
+    return at;
+}
+
+void convert(const std::uint8_t *raw, bool rgb16) {
+    const std::size_t at = out_room(rgb16 ? 512 : 1024);
 #if defined(__AVX2__)
     if (rgb16) convert_block_avx2<true>(raw, g_out.data() + at);
     else convert_block_avx2<false>(raw, g_out.data() + at);
@@ -529,8 +542,8 @@ void convert(const std::uint8_t *raw, bool rgb16) {
 }
 
 void emit_raw16(const std::int16_t *raw) {
-    const auto *bytes = reinterpret_cast<const std::uint8_t *>(raw);
-    g_out.insert(g_out.end(), bytes, bytes + 768);
+    const std::size_t at = out_room(768);
+    for (std::size_t i = 0; i < 384; ++i) store<std::uint16_t>(g_out.data() + at + i * 2, static_cast<std::uint16_t>(raw[i]));
 }
 
 bool start_code_follows() {
@@ -556,6 +569,10 @@ bool atomic(F &&body) {
         return false;
     }
 }
+
+// What the output may hold before a picture's decoding waits for it to be read (run_idec, step).
+constexpr std::size_t kOutMost = 128u << 10;
+bool g_out_full = false;
 
 bool run_idec() {
     const bool dtd = (g_command >> 24) & 1u, rgb16 = (g_command >> 27) & 1u;
@@ -620,6 +637,12 @@ bool run_idec() {
         }
         if (!ok) return false;
         commit();
+        // (the pictures' output waits to be read: the decoding goes on when it has been, as the console's stops at a
+        // full output FIFO of eight quadwords. A whole picture held at once is 1.2 MB.)
+        if (g_phase == 2 && g_out.size() - g_out_pos >= kOutMost) {
+            g_out_full = true;
+            return false;
+        }
     }
 }
 
@@ -724,6 +747,13 @@ bool run_command() {
             }
             commit();
             --g_count;
+            // (as run_idec: the conversion waits for its output to be read)
+            if (g_count && g_out.size() - g_out_pos >= kOutMost) {
+                g_out_full = true;
+                g_csc_active = false;
+                g_dump_pos = (g_bit + 7) / 8;
+                return false;
+            }
         }
         g_csc_active = false;
         g_dump_pos = (g_bit + 7) / 8;
@@ -753,10 +783,15 @@ void drain() {
 }
 
 void step() {
+    const spans::Span span(spans::kIpu);
+  for (;;) {
+    g_out_full = false;
     if (g_busy && g_decoding) {
         try {
-            g_starved = !run_command();
-            if (!g_starved) g_decoding = false;
+            const bool done = run_command();
+            // (not done for want of input: starved; for want of room in the output: neither, see below)
+            g_starved = !done && !g_out_full;
+            if (done) g_decoding = false;
         } catch (const BadCode &) {
             static int shown = 0;
             if (shown++ < 8)
@@ -769,6 +804,10 @@ void step() {
         }
     }
     drain();
+    // (the output was read whole while the decoding waited for that: on with the picture)
+    if (g_out_full && g_out.empty()) continue;
+    break;
+  }
     if (g_busy && !g_decoding && g_out.empty()) {
         g_busy = false;
         if (g_interrupt) hw::intc_raise(8);
@@ -825,8 +864,9 @@ void hold_output_end() {
 }
 
 void reset() {
-    g_in.clear();
-    g_out.clear();
+    // (their memory goes back too: a movie's megabyte is not kept through what follows it)
+    std::vector<std::uint8_t>().swap(g_in);
+    std::vector<std::uint8_t>().swap(g_out);
     g_bit = g_out_pos = 0;
     g_ctrl = g_result = g_command = 0;
     g_last = -1;
@@ -925,7 +965,8 @@ void write32(std::uint32_t a, std::uint32_t v) {
         break;
     default:
         if (a >= 0x10007010u && a < 0x10007020u) {
-            const std::uint8_t *bytes = reinterpret_cast<const std::uint8_t *>(&v);
+            const std::uint32_t word = le(v);
+            const std::uint8_t *bytes = reinterpret_cast<const std::uint8_t *>(&word);
             dump_input(bytes, 4);
             g_in.insert(g_in.end(), bytes, bytes + 4);
             step();
@@ -1008,3 +1049,4 @@ void state(ps2::state::Stream &s) {
 }
 
 }
+

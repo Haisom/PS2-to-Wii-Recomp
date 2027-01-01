@@ -18,15 +18,16 @@
 
 namespace ps2 {
 
-std::uint32_t g_store_ram_end = kRamSize;
-
 #if defined(PS2WII_WII)
-std::uint8_t *g_ram = nullptr;
-#else
-alignas(64) static std::uint8_t g_ram_storage[kRamSize + 64]{};
-std::uint8_t *g_ram = g_ram_storage;
+std::uint8_t *g_ram = nullptr;  // (initialize_memory)
+// A port that places the big guest memories itself (the Wii: in its second memory bank, wii/host/guest_mem_wii.c) builds
+// with PS2_GUEST_MEMORY_EXTERNAL and defines g_ram, g_spr and ps2::iop::g_ram, 64-byte aligned and zeroed before boot.
+#elif !defined(PS2_GUEST_MEMORY_EXTERNAL)
+alignas(64) std::uint8_t g_ram[kRamSize + 64];
 #endif
+#ifndef PS2_GUEST_MEMORY_EXTERNAL
 alignas(64) std::uint8_t g_spr[kScratchpadSize];
+#endif
 alignas(64) std::uint8_t g_vu0_code[4096];
 alignas(64) std::uint8_t g_vu0_mem[4096];
 alignas(64) std::uint8_t g_vu1_code[16384];
@@ -76,7 +77,6 @@ void init_watch() {
             g_watch_base = (base >> 14) == (kScratchpadBase >> 14) ? base : base & (kRamSize - 1);
             g_watch_end = g_watch_base + len;
             g_watch_on = true;
-            g_store_ram_end = 0;  // every guest store takes st*_other, which checks the watch
             std::fprintf(stderr, "[watch] writes to 0x%08X..0x%08X will print\n", g_watch_base, g_watch_end);
         }
     }
@@ -98,84 +98,13 @@ void watch_hit(std::uint32_t a, std::uint32_t v, const char *via) {
     }
 }
 
-// The stores that are not a plain write to main memory (memory.hpp). While the watch is on, every store takes st*_watched: the
-// watch check, then main memory or scratchpad, then the slow path, as every store did before g_store_ram_end. With the watch
-// off an address here is at or above the end of main memory, so what is left of that is the scratchpad test and the slow path.
-namespace {
-
-inline bool scratchpad(std::uint32_t a) { return (a >> 14) == (kScratchpadBase >> 14); }
-inline std::uint8_t *spr_at(std::uint32_t a) { return g_spr + (a & (kScratchpadSize - 1)); }
-
-[[gnu::noinline]] void st8_watched(std::uint32_t a, std::uint8_t v) {
-    watched<std::uint8_t>(a, v);
-    if (auto *p = fast<std::uint8_t>(a)) { *p = v; return; }
-    slow_st8(a, v);
-}
-
-[[gnu::noinline]] void st16_watched(std::uint32_t a, std::uint16_t v) {
-    watched<std::uint16_t>(a, v);
-    if (auto *p = fast<std::uint8_t>(a)) { store(p, v); return; }
-    slow_st16(a, v);
-}
-
-[[gnu::noinline]] void st32_watched(std::uint32_t a, std::uint32_t v) {
-    watched<std::uint32_t>(a, v);
-    if (auto *p = fast<std::uint8_t>(a)) { store(p, v); return; }
-    slow_st32(a, v);
-}
-
-[[gnu::noinline]] void st64_watched(std::uint32_t a, std::uint64_t v) {
-    watched<std::uint32_t>(a, static_cast<std::uint32_t>(v));
-    if (auto *p = fast<std::uint8_t>(a)) { store(p, v); return; }
-    slow_st64(a, v);
-}
-
-[[gnu::noinline]] void st128_watched(std::uint32_t a, const Reg128 &v) {
-    watched<std::uint32_t>(a, v.w[0]);
-    if (auto *p = fast<std::uint8_t>(a)) { store128(p, v); return; }
-    slow_st128(a, v);
-}
-
-}  // namespace
-
-void st8_other(std::uint32_t a, std::uint8_t v) {
-    if (g_watch_on) [[unlikely]] return st8_watched(a, v);
-    if (scratchpad(a)) { *spr_at(a) = v; return; }
-    slow_st8(a, v);
-}
-
-void st16_other(std::uint32_t a, std::uint16_t v) {
-    if (g_watch_on) [[unlikely]] return st16_watched(a, v);
-    if (scratchpad(a)) { store(spr_at(a), v); return; }
-    slow_st16(a, v);
-}
-
-void st32_other(std::uint32_t a, std::uint32_t v) {
-    if (g_watch_on) [[unlikely]] return st32_watched(a, v);
-    if (scratchpad(a)) { store(spr_at(a), v); return; }
-    slow_st32(a, v);
-}
-
-void st64_other(std::uint32_t a, std::uint64_t v) {
-    if (g_watch_on) [[unlikely]] return st64_watched(a, v);
-    if (scratchpad(a)) { store(spr_at(a), v); return; }
-    slow_st64(a, v);
-}
-
-void st128_other(std::uint32_t a, const Reg128 &v) {
-    if (g_watch_on) [[unlikely]] return st128_watched(a, v);
-    if (scratchpad(a)) { store128(spr_at(a), v); return; }
-    slow_st128(a, v);
-}
-
 void watch_span(std::uint32_t a, std::uint32_t n, const char *via) {
     if (!g_watch_on) return;
     const std::uint32_t s = a & (kRamSize - 1), e = s + n;
     if (e <= g_watch_base || s >= g_watch_end) return;
     for (std::uint32_t k = s & ~3u; k < e; k += 4) {
         if (k < g_watch_base || k + 4 > g_watch_end) continue;
-        std::uint32_t v;
-        v = load<std::uint32_t>(g_ram + k);
+        const std::uint32_t v = load<std::uint32_t>(g_ram + k);
         std::fprintf(stderr, "[watch] frame %llu: span from %08X: word %08X = %08X via %s, pc 0x%08X\n",
                      static_cast<unsigned long long>(frame_count()), a, k, v, via, g_cpu.pc);
     }
@@ -199,8 +128,20 @@ std::uint8_t *vu_memory(std::uint32_t p) {
     }
 }
 
+namespace {
+// PS2_HW_STATS (for looking at a game): the loads and stores that took the long way, by where they went.
+struct FarStats {
+    const bool on = std::getenv("PS2_HW_STATS") != nullptr;
+    std::uint64_t scratchpad = 0, other = 0;
+    ~FarStats() {
+        if (on) std::fprintf(stderr, "[far] the long way: %llu to the scratchpad, %llu elsewhere\n", static_cast<unsigned long long>(scratchpad), static_cast<unsigned long long>(other));
+    }
+} g_far_stats;
+}
+
 Target resolve(std::uint32_t a) {
     ++hw::g_slow_seq;
+    if (g_far_stats.on) [[unlikely]] ++((a >> 14) == (kScratchpadBase >> 14) ? g_far_stats.scratchpad : g_far_stats.other);
     if ((a >> 14) == (kScratchpadBase >> 14)) return {Region::Scratchpad, g_spr + (a & (kScratchpadSize - 1)), a};
     const std::uint32_t p = physical(a);
     if (p < 0x10000000u) return {Region::Ram, g_ram + (p & (kRamSize - 1)), p};
@@ -236,10 +177,9 @@ void trap_unmapped(const char *what, std::uint32_t a) {
     std::fprintf(stderr, "\n[trap] return addresses on the stack:");
     const std::uint32_t sp = g_cpu.r[29].w[0];
     for (std::uint32_t off = 0; off < 0x800 && (sp & (kRamSize - 1)) + off + 4 <= kRamSize; off += 4) {
-        std::uint32_t v, before;
-        v = load<std::uint32_t>(g_ram + ((sp + off) & (kRamSize - 1)));
+        const std::uint32_t v = load<std::uint32_t>(g_ram + ((sp + off) & (kRamSize - 1)));
         if (v < 0x100000u || v >= 0x800000u || (v & 3u)) continue;
-        before = load<std::uint32_t>(g_ram + (v - 8));
+        const std::uint32_t before = load<std::uint32_t>(g_ram + (v - 8));
         const bool jal = (before >> 26) == 3u, jalr = (before >> 26) == 0u && (before & 0x3Fu) == 9u;
         if (jal || jalr) std::fprintf(stderr, " [sp+%X]=%08X%s", off, v, jal ? "" : "(jalr)");
     }
@@ -260,9 +200,35 @@ void unmapped(const char *what, std::uint32_t a) {
     trap_unmapped(what, a);
 }
 
+// The EE's own reads and writes of a vector unit's data memory when that memory keeps its words in the host's order
+// (PS2_VU_MEM_NATIVE): by the word, the byte or halfword picked out of it.
+inline bool vu_data_words(const Target &t) { return kVuMemNative && t.region == Region::Vu && (t.address & 0x4000u) != 0; }
+
+template <typename T>
+T vu_data_read(const Target &t) {
+    std::uint8_t *word = t.host - (t.address & 3u);
+    if constexpr (sizeof(T) == 8) return vu_ld32(word) | (static_cast<std::uint64_t>(vu_ld32(word + 4)) << 32);
+    else return static_cast<T>(vu_ld32(word) >> ((t.address & 3u) * 8u));
+}
+
+template <typename T>
+void vu_data_write(const Target &t, T v) {
+    std::uint8_t *word = t.host - (t.address & 3u);
+    if constexpr (sizeof(T) == 8) {
+        vu_st32(word, static_cast<std::uint32_t>(v));
+        vu_st32(word + 4, static_cast<std::uint32_t>(v >> 32));
+    } else if constexpr (sizeof(T) == 4) {
+        vu_st32(word, v);
+    } else {
+        const std::uint32_t shift = (t.address & 3u) * 8u, mask = (sizeof(T) == 1 ? 0xFFu : 0xFFFFu) << shift;
+        vu_st32(word, (vu_ld32(word) & ~mask) | ((static_cast<std::uint32_t>(v) << shift) & mask));
+    }
+}
+
 template <typename T>
 T read_slow(std::uint32_t a) {
     const Target t = resolve(a);
+    if (vu_data_words(t)) [[unlikely]] return vu_data_read<T>(t);
     if (t.host) {
         return load<T>(t.host);
     }
@@ -280,12 +246,16 @@ T read_slow(std::uint32_t a) {
 template <typename T>
 void write_slow(std::uint32_t a, T v) {
     const Target t = resolve(a);
+    if (vu_data_words(t)) [[unlikely]] {
+        vu_data_write<T>(t, v);
+        return;
+    }
     if (t.host) {
         if (g_watch_on && t.region == Region::Ram) {
             const std::uint32_t base = t.address & (kRamSize - 1);
             if (base >= g_watch_base && base < g_watch_end) watch_hit(base, static_cast<std::uint32_t>(v), "store-slow");
         }
-        store(t.host, v);
+        store<T>(t.host, v);
         if (t.region == Region::Vu && (t.address & 0x4000u) == 0) vu::code_changed((t.address >> 15) & 1u);
         return;
     }
@@ -403,51 +373,79 @@ inline void store_fast(std::uint32_t a, T v) {
 
 }
 
-std::uint8_t slow_ld8(std::uint32_t a) { return load_fast<std::uint8_t>(a); }
-std::uint16_t slow_ld16(std::uint32_t a) { return load_fast<std::uint16_t>(a); }
+// (a build that makes a cover notes that the running stretch went beyond main memory and the scratchpad: cover.cpp)
+#if defined(PS2_COVER)
+namespace cover {
+void far();
+}
+#define PS2_COVER_FAR() cover::far()
+#else
+#define PS2_COVER_FAR() ((void)0)
+#endif
+std::uint8_t slow_ld8(std::uint32_t a) { PS2_COVER_FAR(); return load_fast<std::uint8_t>(a); }
+std::uint16_t slow_ld16(std::uint32_t a) { PS2_COVER_FAR(); return load_fast<std::uint16_t>(a); }
 std::uint32_t slow_ld32(std::uint32_t a) {
+    PS2_COVER_FAR();
     if (a - kIpuBase < 0x40u) return ipu_load32(a);
     // INTC_STAT is read in a tight loop by every game that waits for the next picture (sceGsSyncV): a short way for it, same value
     if (a == 0x1000F000u || a == 0xB000F000u) return hw::read_intc_stat();
+    // (a hardware register by its own address, a whole word: what the long way comes to, without its looks at the
+    // memory's mirrors and the regions. A game that feeds VIF1 from the scratchpad's ring writes and reads the DMA's
+    // registers three thousand times a frame.)
+    if ((a >> 24) == 0x10u && !(a & 3u)) {
+        ++hw::g_slow_seq;
+        return hw::read32(a);
+    }
     return load_fast<std::uint32_t>(a);
 }
 std::uint64_t slow_ld64(std::uint32_t a) {
+    PS2_COVER_FAR();
     if (a - kIpuBase < 0x38u) return ipu_load64(a);
     return load_fast<std::uint64_t>(a);
 }
 
 void slow_ld128(std::uint32_t a, Reg128 &out) {
+    PS2_COVER_FAR();
     if (const std::uint8_t *host = ram_mirror(physical(a))) {
         ++hw::g_slow_seq;
-        load128(host, out);
+        load128(out, host);
         return;
     }
     const Target t = resolve(a);
-    if (t.host) load128(t.host, out);
+    if (vu_data_words(t)) vu_load128(out, t.host);
+    else if (t.host) load128(out, t.host);
     else if (t.region == Region::Io) hw::read128(t.address, out);
     else std::memset(&out, 0, 16);
 }
 
-// Out of line (as when only memory.hpp called them), so that st*_other above stays a leaf with no stack frame.
-[[gnu::noinline]] void slow_st8(std::uint32_t a, std::uint8_t v) { store_fast(a, v); }
-[[gnu::noinline]] void slow_st16(std::uint32_t a, std::uint16_t v) { store_fast(a, v); }
-[[gnu::noinline]] void slow_st32(std::uint32_t a, std::uint32_t v) {
+void slow_st8(std::uint32_t a, std::uint8_t v) { PS2_COVER_FAR(); store_fast(a, v); }
+void slow_st16(std::uint32_t a, std::uint16_t v) { PS2_COVER_FAR(); store_fast(a, v); }
+void slow_st32(std::uint32_t a, std::uint32_t v) {
+    PS2_COVER_FAR();
     if (a - kIpuBase < 0x40u) return ipu_store32(a, v);
+    if ((a >> 24) == 0x10u && !(a & 3u)) {  // (as slow_ld32)
+        ++hw::g_slow_seq;
+        hw::write32(a, v);
+        return;
+    }
     store_fast(a, v);
 }
-[[gnu::noinline]] void slow_st64(std::uint32_t a, std::uint64_t v) {
+void slow_st64(std::uint32_t a, std::uint64_t v) {
+    PS2_COVER_FAR();
     if (a - kIpuBase < 0x38u) return ipu_store64(a, v);
     store_fast(a, v);
 }
 
-[[gnu::noinline]] void slow_st128(std::uint32_t a, const Reg128 &v) {
+void slow_st128(std::uint32_t a, const Reg128 &v) {
+    PS2_COVER_FAR();
     if (std::uint8_t *host = ram_mirror(physical(a))) {
         ++hw::g_slow_seq;
         store128(host, v);
         return;
     }
     const Target t = resolve(a);
-    if (t.host) store128(t.host, v);
+    if (vu_data_words(t)) vu_store128(t.host, v);
+    else if (t.host) store128(t.host, v);
     else if (t.region == Region::Io) hw::write128(t.address, v);
     else unmapped("write128", a);
 }

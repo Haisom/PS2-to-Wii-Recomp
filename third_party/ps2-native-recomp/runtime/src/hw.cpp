@@ -1,3 +1,4 @@
+#include "ps2/spans.hpp"
 #include "hw.hpp"
 
 #include "dmac.hpp"
@@ -49,6 +50,7 @@ struct Timer {
     std::uint64_t base = 0;
     std::uint32_t frozen = 0;
 };
+inline void state_swap(Timer &v) { ps2::state::swap_fields(v.mode, v.comp, v.hold, v.base, v.frozen); }
 
 Timer g_timers[4];
 
@@ -393,7 +395,10 @@ void spin_watch(std::uint32_t value) {
     g_cpu.budget = static_cast<std::int32_t>(left - skip);
     w.skipped += static_cast<std::uint64_t>(skip);
     w.at = now();
-    w.streak = 0;
+    // (still the same loop: the next read that finds the same value, registers and time between reads skips again at
+    // once, not after another 24 reads. A skip goes no further than the next event, and with the IOP's every few
+    // thousand cycles a loop waiting for a vblank ran those reads again for each: 1.2 ms of the loading screen's frame)
+    w.streak = kSpinAfter + 2;
 }
 
 // The same for a waiting loop on a timer's count: a game that waits a number of ticks reads Tn_COUNT again and again (Atlus's SDF
@@ -481,7 +486,21 @@ std::uint32_t read_intc_stat() {
     return value;
 }
 
+namespace {
+// PS2_HW_STATS (for looking at a game): the registers read and written, by address, as the run ends.
+struct HwStats {
+    const bool on = std::getenv("PS2_HW_STATS") != nullptr;
+    std::map<std::uint32_t, std::uint32_t> reads, writes;
+    ~HwStats() {
+        for (const auto &[a, n] : reads) std::fprintf(stderr, "[hw] read  %08X %u\n", a, n);
+        for (const auto &[a, n] : writes) std::fprintf(stderr, "[hw] write %08X %u\n", a, n);
+    }
+} g_hw_stats;
+}
+
 std::uint32_t read32(std::uint32_t a) {
+    if (g_hw_stats.on) [[unlikely]] ++g_hw_stats.reads[a];
+    const spans::Span span(spans::kHw);
     if (a == kIntcStat) return read_intc_stat();
     if (a == kIntcMask) return g_intc_mask;
     if (a == kDmacStat) return g_dmac_stat;
@@ -514,6 +533,8 @@ std::uint32_t read32(std::uint32_t a) {
 }
 
 void write32(std::uint32_t a, std::uint32_t v) {
+    if (g_hw_stats.on) [[unlikely]] ++g_hw_stats.writes[a];
+    const spans::Span span(spans::kHw);
     if (a == kIntcStat) {
         const std::uint32_t before = g_intc_stat;
         g_intc_stat &= ~v;
@@ -589,19 +610,24 @@ void write64(std::uint32_t a, std::uint64_t v) {
 
 void read128(std::uint32_t a, Reg128 &out) {
     std::memset(&out, 0, sizeof out);
+    // the FIFOs hand out guest bytes: they become a register through load128 (a swap on a big-endian host)
+    alignas(16) std::uint8_t bytes[16] = {};
     if (a >= 0x10005000u && a < 0x10006000u) {
-        gs::read_image(reinterpret_cast<std::uint8_t *>(&out), 1);
+        gs::read_image(bytes, 1);
+        load128(out, bytes);
         return;
     }
     if (a >= 0x10007000u && a < 0x10007010u) {
-        ipu::read_fifo(reinterpret_cast<std::uint8_t *>(&out));
+        ipu::read_fifo(bytes);
+        load128(out, bytes);
         return;
     }
     report("read128", a, 0);
 }
 
 void write128(std::uint32_t a, const Reg128 &v) {
-    const auto *bytes = reinterpret_cast<const std::uint8_t *>(&v);
+    alignas(16) std::uint8_t bytes[16];
+    store128(bytes, v);
     if (a >= 0x10004000u && a < 0x10005000u) { vif::transfer(0, bytes, 1); return; }
     if (a >= 0x10005000u && a < 0x10006000u) { vif::transfer(1, bytes, 1); return; }
     if (a >= 0x10006000u && a < 0x10007000u) { gif::transfer(3, bytes, 1); return; }

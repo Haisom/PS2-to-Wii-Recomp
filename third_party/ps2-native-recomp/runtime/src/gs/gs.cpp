@@ -50,7 +50,13 @@ void serve_state(const void *payload);
 
 namespace {
 
+// PS2_GS_NO_MEMORY: a build whose drawing backend keeps the GS's memory itself and never runs the software rasteriser (the Wii:
+// GX, wii/gs/gx_gpu.cpp) has no 4 MiB array for it; a state's copy of it is read past.
+#ifdef PS2_GS_NO_MEMORY
+alignas(64) std::uint8_t g_memory[64];
+#else
 alignas(64) std::uint8_t g_memory[kMemorySize];
+#endif
 
 std::uint64_t g_pmode, g_smode1, g_smode2, g_srfsh, g_synch1, g_synch2, g_syncv;
 std::uint64_t g_dispfb[2], g_display[2], g_extbuf, g_extdata, g_extwrite, g_bgcolor;
@@ -142,6 +148,7 @@ struct Transfer {
     std::uint32_t x = 0, y = 0;
     std::uint32_t pending_bits = 0, pending = 0;
 } g_transfer;
+inline void state_swap(Transfer &v) { ps2::state::swap_fields(v.x, v.y, v.pending_bits, v.pending); }
 
 std::uint32_t g_off32[32][64], g_offz32[32][64];
 std::uint32_t g_off16[64][64], g_off16s[64][64], g_offz16[64][64], g_offz16s[64][64];
@@ -490,6 +497,11 @@ void mip_levels(const Context &c, std::uint32_t bp[7], std::uint32_t bw[7]) {
     }
 }
 
+const Swizzle &swizzle() {
+    static const Swizzle tables{g_off32, g_offz32, g_off16, g_off16s, g_offz16, g_offz16s, g_off8, g_off4};
+    return tables;
+}
+
 std::uint32_t address32(std::uint32_t bp, std::uint32_t bw, std::uint32_t x, std::uint32_t y) {
     return wrap(page_address(bp, bw, x, y, 64, 32) + g_off32[y & 31][x & 63]);
 }
@@ -663,7 +675,7 @@ void reset() {
 // "3" GIF DMA). Every XYOFFSET write gets a [gs-ofs] line in order with the draws: which context, which path, the new offset.
 // Image transfers into GS memory and copies inside it get a [gs-xfer] line.
 // PS2_DRAW_RANGE=<first>,<last> draws only the primitives with those numbers in the traced frames and skips the others,
-// to see what the frame looks like part way through; PS2_DRAW_SKIP=<first>,<last> skips just those, to see what they add.
+// to see what the frame looks like part way through; PS2_DRAW_SKIP=<first>,<last>[;<first>,<last>...] skips just those, to see what they add.
 // PS2_TRACE_PIXEL=<x>,<y> adds a [gs-pixel] line for every primitive of the traced frames that reaches that pixel (of any
 // buffer): what became of it (drawn, or which test stopped it), the pixel and depth before and after (software renderer).
 // Exact frame borders need one thread (--frames-dir or PS2_ONE_THREAD=1); with threads they can be off by a few draws.
@@ -777,8 +789,19 @@ bool draw(const State &s, int needed) {
     static const std::uint64_t first = range ? std::strtoull(range, nullptr, 10) : 0;
     static const std::uint64_t last = range && std::strchr(range, ',') ? std::strtoull(std::strchr(range, ',') + 1, nullptr, 10) : ~0ull;
     static const char *skip = std::getenv("PS2_DRAW_SKIP");
-    static const std::uint64_t skip_first = skip ? std::strtoull(skip, nullptr, 10) : 1;
-    static const std::uint64_t skip_last = skip && std::strchr(skip, ',') ? std::strtoull(std::strchr(skip, ',') + 1, nullptr, 10) : skip_first;
+    // (several ranges: <first>,<last>[;<first>,<last>...])
+    static const std::vector<std::pair<std::uint64_t, std::uint64_t>> skips = [] {
+        std::vector<std::pair<std::uint64_t, std::uint64_t>> out;
+        for (const char *p = skip; p && *p;) {
+            char *end = nullptr;
+            const std::uint64_t a = std::strtoull(p, &end, 10);
+            std::uint64_t b = a;
+            if (*end == ',') b = std::strtoull(end + 1, &end, 10);
+            out.emplace_back(a, b);
+            p = *end == ';' ? end + 1 : nullptr;
+        }
+        return out;
+    }();
     const std::uint64_t n = g_number++;
     if (static const char *vd = std::getenv("PS2_DUMP_VU1AT"); vd && std::strchr(vd, ',') && n == std::strtoull(vd, nullptr, 10)) ps2::vu::trace_dump(std::strchr(vd, ',') + 1);
     static const char *dump_at = std::getenv("PS2_DUMP_TEXAT");
@@ -824,7 +847,9 @@ bool draw(const State &s, int needed) {
             g_vertices += text;
         }
     }
-    return n >= first && n <= last && !(skip && n >= skip_first && n <= skip_last);
+    for (const auto &[a, b] : skips)
+        if (n >= a && n <= b) return false;
+    return n >= first && n <= last;
 }
 
 void transfer(const State &s, std::uint64_t dir) {
@@ -1085,6 +1110,293 @@ void frame_set(int path, std::uint64_t value) {
 
 static void write_packed_generic(std::uint32_t reg, const Reg128 &q);
 
+bool strip_backend() {
+#ifdef PS2_GPU_NATIVE_STRIPS
+    return gpu::mode() == gpu::Mode::primary && !gsseq() && !trace::any();
+#else
+    return false;
+#endif
+}
+
+bool strip_open(StripSpace &space, bool env) {
+#ifdef PS2_GPU_NATIVE_STRIPS
+    if (!strip_backend()) return false;
+    return gpu::strip_open(g_state, space, env);
+#else
+    (void)space;
+    (void)env;
+    return false;
+#endif
+}
+
+bool strip_transform(const StripTransform &t, const StripSpace &space) {
+#ifdef PS2_GPU_NATIVE_TRANSFORM
+    return gpu::strip_transform(t, space);
+#else
+    (void)t;
+    (void)space;
+    return false;
+#endif
+}
+
+void *strip_room(std::uint32_t bytes) {
+#ifdef PS2_GPU_NATIVE_TRANSFORM
+    return gpu::strip_room(bytes);
+#else
+    (void)bytes;
+    return nullptr;
+#endif
+}
+
+HostPictureFormat host_picture_format() {
+#ifdef PS2_GPU_NATIVE_TRANSFORM
+    return gpu::host_picture_format();
+#else
+    return kHostNone;
+#endif
+}
+
+void host_picture(std::uint32_t base, std::uint32_t stride, std::uint32_t columns, std::uint32_t column_w, std::uint32_t height) {
+#ifdef PS2_GPU_NATIVE_TRANSFORM
+    gpu::host_picture(base, stride, columns, column_w, height);
+#else
+    (void)base, (void)stride, (void)columns, (void)column_w, (void)height;
+#endif
+}
+
+void strip_arrays(const void *places, std::uint32_t stride, const void *colours, std::uint32_t count) {
+#ifdef PS2_GPU_NATIVE_TRANSFORM
+    gpu::strip_arrays(places, stride, colours, count);
+#else
+    (void)places;
+    (void)stride;
+    (void)colours;
+    (void)count;
+#endif
+}
+
+void strip_keep(StripKept &kept) {
+#ifdef PS2_GPU_NATIVE_TRANSFORM
+    gpu::strip_keep(kept);
+#else
+    kept = StripKept{};
+#endif
+}
+
+bool strip_again(const StripKept &kept) {
+#ifdef PS2_GPU_NATIVE_TRANSFORM
+    return gpu::strip_again(kept);
+#else
+    (void)kept;
+    return false;
+#endif
+}
+
+bool strip_part_again(const void *places, std::uint32_t stride, std::uint32_t count, const StripKept &kept) {
+#ifdef PS2_GPU_NATIVE_TRANSFORM
+    return gpu::strip_part_again(places, stride, count, kept);
+#else
+    (void)places;
+    (void)stride;
+    (void)count;
+    (void)kept;
+    return false;
+#endif
+}
+
+void strip_free(StripKept &kept) {
+#ifdef PS2_GPU_NATIVE_TRANSFORM
+    gpu::strip_free(kept);
+#endif
+    kept = StripKept{};
+}
+
+namespace {
+std::uint32_t g_unseen_first = 0, g_unseen_span = ~0u;  // (none: no page is within ~0u of anything by this test)
+}
+void set_unseen_buffers(std::uint32_t first, std::uint32_t last, std::uint32_t also) {
+#ifdef PS2_GPU_NATIVE_TRANSFORM
+    gpu::set_unseen_buffers(first, last, also);
+    g_unseen_first = first;
+    g_unseen_span = first <= last ? last - first : ~0u;
+#else
+    (void)first;
+    (void)last;
+    (void)also;
+#endif
+}
+bool draws_unseen() {
+    if (g_unseen_span == ~0u) return false;
+    const State &s = g_state;
+    const std::uint64_t attr = s.prmodecont & 1u ? s.prim : s.prmode;
+    return (static_cast<std::uint32_t>(s.ctx[(attr >> 9) & 1u].frame) & 0x1FFu) - g_unseen_first <= g_unseen_span;
+}
+
+void strip_palette(const float (*bones)[3][4], const float (*normals)[3][3], std::uint32_t mask, const std::uint64_t *keys) {
+#ifdef PS2_GPU_NATIVE_TRANSFORM
+    gpu::strip_palette(bones, normals, mask, keys);
+#else
+    (void)bones, (void)normals, (void)mask, (void)keys;
+#endif
+}
+
+bool strip_palette_holds(std::uint32_t k, std::uint64_t key) {
+#ifdef PS2_GPU_NATIVE_TRANSFORM
+    return gpu::strip_palette_holds(k, key);
+#else
+    (void)k, (void)key;
+    return false;
+#endif
+}
+
+bool strip_keep_palette(const std::uint32_t *words, std::uint32_t each, std::uint32_t count, bool still, StripKept &kept) {
+#ifdef PS2_GPU_NATIVE_TRANSFORM
+    return gpu::strip_keep_palette(words, each, count, still, kept);
+#else
+    (void)words, (void)each, (void)count, (void)still;
+    kept = StripKept{};
+    return false;
+#endif
+}
+
+bool strip_part_still(const void *records, const StripKept &kept) {
+#ifdef PS2_GPU_NATIVE_TRANSFORM
+    return gpu::strip_part_still(records, kept);
+#else
+    (void)records, (void)kept;
+    return false;
+#endif
+}
+
+void strip_commit(const void *at, std::uint32_t bytes) {
+#ifdef PS2_GPU_NATIVE_TRANSFORM
+    gpu::strip_commit(at, bytes);
+#else
+    (void)at, (void)bytes;
+#endif
+}
+
+void strip_free_later(void *block) {
+#ifdef PS2_GPU_NATIVE_TRANSFORM
+    gpu::strip_free_later(block);
+#else
+    std::free(block);
+#endif
+}
+
+void set_kept_room(KeptAlloc alloc, KeptRelease release) {
+#ifdef PS2_GPU_NATIVE_TRANSFORM
+    gpu::set_kept_room(alloc, release);
+#else
+    (void)alloc;
+    (void)release;
+#endif
+}
+
+StripWriter *strip_begin(std::uint32_t count) {
+#ifdef PS2_GPU_NATIVE_STRIPS
+    return gpu::strip_begin(count);
+#else
+    (void)count;
+    return nullptr;
+#endif
+}
+
+void strip_end(std::uint32_t count) {
+#ifdef PS2_GPU_NATIVE_STRIPS
+    gpu::strip_end();
+    g_state.count = 0;  // (as strip_send)
+    g_primitives += count;
+    g_writes[0x04] += count;
+#else
+    (void)count;
+#endif
+}
+
+void strip_end_runs(const std::uint32_t *end, std::uint32_t runs, std::uint32_t vertices, std::uint32_t count) {
+#ifdef PS2_GPU_NATIVE_STRIPS
+    gpu::strip_end_runs(end, runs, vertices);
+    g_state.count = 0;  // (as strip_send)
+    g_primitives += count;
+    g_writes[0x04] += count;
+#else
+    (void)end;
+    (void)runs;
+    (void)vertices;
+    (void)count;
+#endif
+}
+
+void strip_send(const std::uint32_t *words, const std::uint8_t *cut, std::uint32_t count) {
+#ifdef PS2_GPU_NATIVE_STRIPS
+    State &s = g_state;
+    gpu::strip_send(words, cut, count);
+    s.count = 0;  // (the vertex queue holds nothing of it: the next primitive starts with its own PRIM)
+    g_primitives += count;
+    g_writes[0x04] += count;
+#else
+    (void)words;
+    (void)cut;
+    (void)count;
+#endif
+}
+
+bool write_strip(const std::uint8_t *data, std::uint32_t vertices, bool vu_words) {
+#ifdef PS2_GPU_STRIPS
+    State &s = g_state;
+    if (gpu::mode() != gpu::Mode::primary || gsseq() || trace::any() || !vertices) return false;
+    if (s.count > 2) s.count = 2;
+    if (!gpu::strip_packed(s, data, vertices, s.queue, static_cast<std::uint32_t>(s.count), vu_words)) return false;
+    // the registers and the queue as the last writes leave them: the strip's last two vertices wait for the next one
+    const auto word = [vu_words](const std::uint8_t *p, std::uint32_t i) { return vu_words ? vu_ld32(p + i * 4) : load<std::uint32_t>(p + i * 4); };
+    const auto as_float = [](std::uint32_t bits) {
+        float f;
+        std::memcpy(&f, &bits, 4);
+        return f;
+    };
+    const auto vertex_at = [&](std::uint32_t i) {
+        const std::uint8_t *p = data + static_cast<std::size_t>(i) * 48;
+        Vertex v{};
+        v.x = word(p, 8) & 0xFFFFu;
+        v.y = word(p, 9) & 0xFFFFu;
+        v.z = (word(p, 10) >> 4) & 0xFFFFFFu;
+        v.f = static_cast<std::uint8_t>((word(p, 11) >> 4) & 0xFFu);
+        v.r = static_cast<std::uint8_t>(word(p, 4));
+        v.g = static_cast<std::uint8_t>(word(p, 5));
+        v.b = static_cast<std::uint8_t>(word(p, 6));
+        v.a = static_cast<std::uint8_t>(word(p, 7));
+        v.s = as_float(word(p, 0));
+        v.t = as_float(word(p, 1));
+        v.q = as_float(word(p, 2));
+        v.u = static_cast<std::uint32_t>(s.uv) & 0x3FFFu;
+        v.v = static_cast<std::uint32_t>(s.uv >> 16) & 0x3FFFu;
+        return v;
+    };
+    if (vertices >= 2) {
+        s.queue[0] = vertex_at(vertices - 2);
+        s.queue[1] = vertex_at(vertices - 1);
+        s.count = 2;
+    } else {
+        if (s.count == 2) s.queue[0] = s.queue[1];
+        s.queue[s.count == 0 ? 0 : 1] = vertex_at(0);
+        s.count = std::min(s.count + 1, 2);
+    }
+    const std::uint8_t *last = data + static_cast<std::size_t>(vertices - 1) * 48;
+    s.st = word(last, 0) | (static_cast<std::uint64_t>(word(last, 1)) << 32);
+    s.q = as_float(word(last, 2));
+    s.rgbaq = (word(last, 4) & 0xFFu) | (static_cast<std::uint64_t>(word(last, 5) & 0xFFu) << 8) | (static_cast<std::uint64_t>(word(last, 6) & 0xFFu) << 16) |
+              (static_cast<std::uint64_t>(word(last, 7) & 0xFFu) << 24) | (static_cast<std::uint64_t>(word(last, 2)) << 32);
+    g_primitives += vertices;
+    g_writes[0x04] += vertices;
+    return true;
+#else
+    (void)data;
+    (void)vertices;
+    (void)vu_words;
+    return false;
+#endif
+}
+
 // The register writes of the PACKED mode that make up almost every shape (colour, texture coordinates, vertices) go straight to the code that
 // stores them; write() would unpack the vertex words into one 64-bit value just for vertex() to take them apart again. It counts the register
 // in g_writes (statistics) and does not change g_setup_generation for these registers, as write() does. The rest, and everything while
@@ -1122,6 +1434,42 @@ static void write_packed_generic(std::uint32_t reg, const Reg128 &q);
     }
 }
 
+HostUpload g_host_upload = nullptr;
+void set_host_upload(HostUpload take) { g_host_upload = take; }
+
+// gs.hpp, kHostUpload: the backend's own way, else the registers and the pixels as a game sends them.
+void host_upload(const Reg128 &q) {
+    const std::uint32_t address = static_cast<std::uint32_t>(q.d[0]) & 0x0FFFFFFFu, quads = static_cast<std::uint32_t>(q.d[1] >> 32);
+    const std::uint32_t w = static_cast<std::uint32_t>(q.d[1] >> 8) & 0xFFFu, h = static_cast<std::uint32_t>(q.d[1] >> 20) & 0xFFFu;
+    if (address >= kRamSize || static_cast<std::uint64_t>(quads) * 16u > kRamSize - address) return;
+    const std::uint8_t *const pixels = PS2_RAM + address;
+    const std::uint32_t dbp = static_cast<std::uint32_t>(q.d[0] >> 32) & 0x3FFFu, dbw = static_cast<std::uint32_t>(q.d[0] >> 48) & 0x3Fu, psm = static_cast<std::uint32_t>(q.d[0] >> 56) & 0x3Fu;
+    if (g_host_upload && !gsseq() && g_host_upload(dbp, dbw, psm, w, h, pixels, static_cast<std::size_t>(quads) * 16u)) return;
+    const auto reg = [](std::uint32_t address_byte, std::uint64_t value) {
+        Reg128 r;
+        r.d[0] = value;
+        r.d[1] = address_byte;
+        write_ad(r);
+    };
+    reg(0x50, q.d[0] & 0xFFFFFFFF00000000ull);
+    reg(0x51, 0);
+    reg(0x52, w | (static_cast<std::uint64_t>(h) << 32));
+    reg(0x53, 0);
+    write_image(pixels, quads);
+}
+
+void write_ad(const Reg128 &q) {
+    if ((q.d[1] & 0xFFu) == kHostUpload) [[unlikely]] {
+        host_upload(q);
+        return;
+    }
+    if (gsseq()) [[unlikely]] {
+        write_packed_generic(0xE, q);
+        return;
+    }
+    write(static_cast<std::uint32_t>(q.d[1] & 0xFFu), q.d[0]);
+}
+
 void write_packed(std::uint32_t reg, const Reg128 &q) {
     if (gsseq()) [[unlikely]] {
         write_packed_generic(reg, q);
@@ -1134,15 +1482,16 @@ void write_packed(std::uint32_t reg, const Reg128 &q) {
 // Keeps g_state (st, q, rgbaq, queue, count) and g_writes bit-identical to running packed_one() on each qword,
 // while eliminating per-qword register decode, switch dispatch, wrap checks, and rgbaq/st pack-then-unpack.
 template <bool Xyzf>
-[[gnu::always_inline]] static inline std::uint32_t packed_run_st_rgbaq_xyz(const std::uint8_t *data, std::uint32_t count) {
+[[gnu::always_inline]] static inline std::uint32_t packed_run_st_rgbaq_xyz(const std::uint8_t *data, std::uint32_t count, bool vu_words) {
+    const auto get = [vu_words](Reg128 &q, const std::uint8_t *at) { vu_words ? vu_load128(q, at) : load128(q, at); };
     State &s = g_state;
     const std::uint32_t triplets = count / 3u;
     const std::uint8_t *p = data;
     for (std::uint32_t t = 0; t < triplets; ++t, p += 48) {
         Reg128 q0, q1, q2;
-        std::memcpy(&q0, p, 16);
-        std::memcpy(&q1, p + 16, 16);
-        std::memcpy(&q2, p + 32, 16);
+        get(q0, p);
+        get(q1, p + 16);
+        get(q2, p + 32);
         // 0x2: ST + Q
         const std::uint64_t st = q0.d[0];
         const std::uint32_t qbits = q0.w[2];
@@ -1183,11 +1532,13 @@ template <bool Xyzf>
 // `count` qwords of PACKED data in a row, the first for descriptor `reg` of `regs` (`nreg` of them): the same writes in the same order as
 // write_packed for each one, but one call for the run instead of one per qword. On the God of War ship (about 53,000 small triangles a
 // frame, nine qwords each) the calls, the trace check and the reloads around them took about 0.3 ms of the drawing thread a frame.
-void write_packed_run(const std::uint8_t *data, std::uint32_t count, std::uint64_t regs, std::uint32_t nreg, std::uint32_t reg) {
+// `vu_words`: the data lies in VU1's data memory with its words in the host's order (cpu.hpp, kVuMemNative).
+void write_packed_run(const std::uint8_t *data, std::uint32_t count, std::uint64_t regs, std::uint32_t nreg, std::uint32_t reg, bool vu_words) {
+    const auto get = [vu_words](Reg128 &q, const std::uint8_t *at) { vu_words ? vu_load128(q, at) : load128(q, at); };
     if (gsseq()) [[unlikely]] {
         for (std::uint32_t k = 0; k < count; ++k) {
             Reg128 q;
-            std::memcpy(&q, data + static_cast<std::size_t>(k) * 16, 16);
+            get(q, data + static_cast<std::size_t>(k) * 16);
             const std::uint32_t r = static_cast<std::uint32_t>(regs >> (reg * 4)) & 0xFu;
             write_packed_generic(r, q);
             if (++reg >= nreg) reg = 0;
@@ -1197,12 +1548,12 @@ void write_packed_run(const std::uint8_t *data, std::uint32_t count, std::uint64
     std::uint32_t k = 0;
     if (nreg == 3 && reg == 0 && count >= 3) {
         const std::uint32_t pat = static_cast<std::uint32_t>(regs) & 0xFFFu;
-        if (pat == 0x412u) k = packed_run_st_rgbaq_xyz<true>(data, count);
-        else if (pat == 0x512u) k = packed_run_st_rgbaq_xyz<false>(data, count);
+        if (pat == 0x412u) k = packed_run_st_rgbaq_xyz<true>(data, count, vu_words);
+        else if (pat == 0x512u) k = packed_run_st_rgbaq_xyz<false>(data, count, vu_words);
     }
     for (; k < count; ++k) {
         Reg128 q;
-        std::memcpy(&q, data + static_cast<std::size_t>(k) * 16, 16);
+        get(q, data + static_cast<std::size_t>(k) * 16);
         const std::uint32_t r = static_cast<std::uint32_t>(regs >> (reg * 4)) & 0xFu;
         packed_one(r, q);
         if (++reg >= nreg) reg = 0;
@@ -1249,13 +1600,19 @@ static void write_packed_generic(std::uint32_t reg, const Reg128 &q) {
                               (static_cast<std::uint64_t>((q.w[2] >> 4) & 0xFFFFFFu) << 32) |
                               (static_cast<std::uint64_t>((q.w[3] >> 4) & 0xFFu) << 56)); break;
     case 0xD: write(0x0D, (q.w[0] & 0xFFFFu) | (static_cast<std::uint64_t>(q.w[1] & 0xFFFFu) << 16) | (static_cast<std::uint64_t>(q.w[2]) << 32)); break;
-    case 0xE: write(static_cast<std::uint32_t>(q.d[1] & 0xFFu), q.d[0]); break;
+    case 0xE:
+        if ((q.d[1] & 0xFFu) == kHostUpload) [[unlikely]] host_upload(q);
+        else write(static_cast<std::uint32_t>(q.d[1] & 0xFFu), q.d[0]);
+        break;
     case 0xF: break;
     default: write(reg, q.d[0]); break;
     }
 }
 
-void write_image(const std::uint8_t *data, std::uint32_t qwords) { feed_image(data, static_cast<std::size_t>(qwords) * 16); }
+void write_image(const std::uint8_t *data, std::uint32_t qwords) {
+    ++g_setup_generation;  // (a texture's or a palette's bytes: what is drawn next may be another picture with the same registers)
+    feed_image(data, static_cast<std::size_t>(qwords) * 16);
+}
 
 std::atomic<std::uint32_t> g_downloads{0};
 
@@ -1737,6 +2094,10 @@ int download_left() {
 }
 
 void render_read_image(std::uint8_t *data, std::uint32_t qwords) {
+#ifdef PS2_GS_NO_MEMORY
+    std::memset(data, 0, static_cast<std::size_t>(qwords) * 16);  // nothing to read: the backend keeps no GS memory
+    return;
+#endif
     const std::size_t bytes = static_cast<std::size_t>(qwords) * 16;
     std::memset(data, 0, bytes);
     if (!g_transfer.active || (g_state.trxdir & 3u) != 1) return;
@@ -1923,6 +2284,42 @@ bool present(const DisplayRegs &r) {
 
 bool display(std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height) { return display(display_regs(), rgba, width, height); }
 
+namespace {
+
+// display()'s read-out for the colour formats, as read_pixel reads them: the page row and the swizzle
+// table's row are found once a line, and a line shown twice (a field) is copied.
+bool read_out(std::uint32_t psm, std::uint32_t bp, std::uint32_t bw, std::uint32_t dbx, std::uint32_t dby, std::uint32_t width, std::uint32_t height, bool halved,
+              std::uint32_t *out) {
+    const bool wide = psm == PSMCT32 || psm == PSMCT24;
+    if (!wide && psm != PSMCT16 && psm != PSMCT16S) return false;
+    const std::uint32_t per_row = std::max<std::uint32_t>(1, bw) * 8192u;
+    const std::uint32_t keep = psm == PSMCT24 ? 0xFFFFFFu : 0xFFFFFFFFu;
+    for (std::uint32_t y = 0; y < height; ++y) {
+        std::uint32_t *line = out + static_cast<std::size_t>(y) * width;
+        if (halved && (y & 1u)) {
+            std::memcpy(line, line - width, width * sizeof *line);
+            continue;
+        }
+        const std::uint32_t sy = dby + (halved ? y / 2 : y);
+        if (wide) {
+            const std::uint32_t base = bp * 256 + (sy / 32) * per_row;
+            const std::uint32_t *row = g_off32[sy & 31];
+            for (std::uint32_t x = 0, sx = dbx; x < width; ++x, ++sx)
+                line[x] = (get<std::uint32_t>(base + (sx / 64) * 8192u + row[sx & 63]) & keep) | 0xFF000000u;
+        } else {
+            const std::uint32_t base = bp * 256 + (sy / 64) * per_row;
+            const std::uint32_t *row = psm == PSMCT16 ? g_off16[sy & 63] : g_off16s[sy & 63];
+            for (std::uint32_t x = 0, sx = dbx; x < width; ++x, ++sx) {
+                const std::uint32_t c = get<std::uint16_t>(base + (sx / 64) * 8192u + row[sx & 63]);
+                line[x] = ((c & 0x1Fu) << 3) | ((c & 0x3E0u) << 6) | ((c & 0x7C00u) << 9) | 0xFF000000u;
+            }
+        }
+    }
+    return true;
+}
+
+}
+
 bool display(const DisplayRegs &r, std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height) {
     const int circuit = (r.pmode & 2u) ? 1 : (r.pmode & 1u) ? 0 : -1;
     if (circuit < 0) return false;
@@ -1963,6 +2360,7 @@ bool display(const DisplayRegs &r, std::vector<std::uint32_t> &rgba, std::uint32
     }
 #endif
     rgba.resize(static_cast<std::size_t>(width) * height);
+    if (!raster::fast_enabled() || !read_out(psm, fbp * 32, fbw, dbx, dby, width, height, halved, rgba.data()))
     for (std::uint32_t y = 0; y < height; ++y)
         for (std::uint32_t x = 0; x < width; ++x) {
             std::uint32_t c = read_pixel(psm, fbp * 32, fbw, dbx + x, dby + (halved ? y / 2 : y));
@@ -2028,6 +2426,10 @@ bool copy_frame(const DisplayRegs &r, std::vector<std::uint32_t> &rgba, std::uin
     }
     static const bool weave_off = std::getenv("PS2_NO_DEINTERLACE") != nullptr;
     const bool blend = (r.smode2 & 3u) == 3u && !weave_off;
+    if (!blend) {
+        previous = rgba;
+        return true;
+    }
     for (std::size_t i = 0; i < rgba.size(); ++i) {
         const std::uint32_t c = rgba[i];
         if (blend) rgba[i] = (c & previous[i]) + (((c ^ previous[i]) & 0xFEFEFEFEu) >> 1);
@@ -2234,6 +2636,10 @@ void dump_region(const char *spec) {
 
 // PS2_DUMP_VRAM_RAW=<path>: the 4 MB of graphics memory as the program ends, and its hash on the log.
 void dump_raw(const char *path) {
+#ifdef PS2_GS_NO_MEMORY
+    (void)path;  // (no graphics memory in this build)
+    return;
+#endif
 #ifdef PS2_GPU
     if (gpu_on() && !cpu_raster()) gpu::download(g_memory);
 #endif
@@ -2311,6 +2717,21 @@ void render_state(ps2::state::Stream &s) {
     s.size(g_carried);
     std::vector<std::uint32_t> vram, clut;
     std::uint32_t scale = 1;
+#ifdef PS2_GS_NO_MEMORY
+    {
+        // the memory's 4 MiB and the backend's copy of it go by (zeros when saving): the backend here rebuilds its pictures from
+        // what the game uploads next
+        std::uint8_t scratch[4096] = {};
+        for (std::uint32_t done = 0; done < kMemorySize; done += sizeof scratch) s.bytes(scratch, sizeof scratch);
+        s.pod(scale);
+        std::uint32_t words = s.count(0);
+        for (; words >= 1024; words -= 1024) s.bytes(scratch, sizeof scratch);
+        if (words) s.bytes(scratch, static_cast<std::size_t>(words) * 4);
+        s.vec(clut);
+        if (s.loading()) gpu::write_state(vram, 1, clut);
+        return;
+    }
+#endif
 #ifdef PS2_GPU
     if (s.saving() && gpu_on()) {
         gpu::download(g_memory);

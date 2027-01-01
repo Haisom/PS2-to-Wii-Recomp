@@ -1,5 +1,5 @@
 {
-  "vendor_sha256": "4efbef94f01bdd098641d243ed9bd1f6e064ec9b7d551923f4ec093d8f4f3380",
+  "vendor_sha256": "e16b7255986a51a90bff7d2b0d6e7ed3e04c8a524f70bbb1bf8a7f545729fd4a",
   "logo_sha256": "c3f2ba0b3c9c9413a6689f0c9e351cb85f40c14553ab60768f16dc518cc275fd",
   "notices": {
     "project": {
@@ -91,6 +91,34 @@
       "source": "https://github.com/devkitPro/fatfs-mod/blob/v0.15.3/source/ff.h",
       "path": "licenses/notices/fatfs.txt",
       "sha256": "ca30f11e0dc391a7e7ac092b57342659c89e287339035a13c89aedd47da47325"
+    },
+    "wiilibs": {
+      "license": "MIT",
+      "authors": [
+        "wize-logic"
+      ],
+      "source": "https://github.com/wize-logic/WiiLibs/tree/902a6477ab9fe1c8868fd5ee3a32ba8da8435210",
+      "path": "wii/wl/LICENSE",
+      "sha256": "34cfff44b92255108354af4b0e0e1cea3b3fd1c56df57dad2cc21784ad5fd2fb"
+    },
+    "greatest": {
+      "license": "ISC",
+      "authors": [
+        "Scott Vokes"
+      ],
+      "source": "https://github.com/silentbicycle/greatest",
+      "path": "tests/modules/greatest/LICENSE",
+      "sha256": "98a91cee50890ad55ea369d00932a0aecf31610ad6ae07468d451508e54f3553"
+    },
+    "xi-on-anything": {
+      "license": "MIT",
+      "authors": [
+        "Joshua Tyree",
+        "wize-logic"
+      ],
+      "source": "https://github.com/ff-on-anything/xi-on-anything",
+      "path": "licenses/notices/xi-on-anything.txt",
+      "sha256": "1960385ef7ef42c7af3bf65b61cce36554c872298f7b6bc45a1fdc643848b20d"
     }
   },
   "wii_libs": [

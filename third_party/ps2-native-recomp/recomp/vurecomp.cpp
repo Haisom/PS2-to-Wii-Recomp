@@ -1,4 +1,5 @@
 #include "vurecomp_gen.hpp"
+#include "vufast_gen.hpp"
 
 #include "ps2/os.hpp"
 
@@ -35,12 +36,20 @@ int main(int argc, char **argv) {
         argv = utf8_argv.data();
     }
 #endif
+    // --fast: the programs with the host's own floats (vufast_gen.cpp), for a host the exact arithmetic is too slow on
+    for (int k = 1; k < argc; ++k)
+        if (std::string(argv[k]) == "--fast") {
+            ps2::vurecomp::g_fast = true;
+            for (int j = k; j + 1 < argc; ++j) argv[j] = argv[j + 1];
+            --argc;
+            break;
+        }
     if (argc < 3 || (argc == 3 && std::string(argv[1]) == "-")) {
-        std::fprintf(stderr, "usage: vurecomp <recorded VU1 dir | -> <out dir> [--vu0-dir <recorded VU0 dir>] [--strict-aot]\n");
+        std::fprintf(stderr, "usage: vurecomp <recorded VU1 dir | -> <out dir> [--vu0-dir <recorded VU0 dir>] [--vu1-unseen <dir of VU1 programs no run sent>] [--fast | --strict-aot]\n");
         return 1;
     }
     bool strict_aot = false, has_vu0_dir = false;
-    fs::path vu0_dir;
+    fs::path vu0_dir, unseen_dir;
     for (int i = 3; i < argc; ++i) {
         const std::string option = argv[i];
         if (option == "--strict-aot") {
@@ -48,6 +57,8 @@ int main(int argc, char **argv) {
         } else if (option == "--vu0-dir" && i + 1 < argc && !has_vu0_dir) {
             vu0_dir = ps2::os::path(argv[++i]);
             has_vu0_dir = true;
+        } else if (option == "--vu1-unseen" && i + 1 < argc && unseen_dir.empty()) {
+            unseen_dir = ps2::os::path(argv[++i]);
         } else {
             std::fprintf(stderr, "usage: vurecomp <recorded VU1 dir | -> <out dir> [--vu0-dir <recorded VU0 dir>] [--strict-aot]\n");
             return 1;
@@ -68,7 +79,7 @@ int main(int argc, char **argv) {
     // code at hundreds of addresses, each its own file; 282,078 files of 16 KiB in one report). One copy of each program is kept while the
     // folder is read, the earliest recorded, so that the memory is not the size of the folder.
     std::unordered_map<std::uint64_t, std::size_t> copy_of;
-    const auto load = [&](const fs::path &dir, int unit) {
+    const auto load = [&](const fs::path &dir, int unit, bool unseen = false) {
         std::error_code error;
         if (!fs::is_directory(dir, error)) {
             std::fprintf(stderr, "VU%d recording directory is unavailable: %s\n", unit, ps2::os::utf8(dir).c_str());
@@ -86,6 +97,7 @@ int main(int argc, char **argv) {
                 continue;
             }
             ps2::vurecomp::Input in{key, entry, std::vector<std::uint8_t>(bytes), unit};
+            in.unseen = unseen;
             // the recording order (Input::order). The file clock's count is signed and its epoch differs between libraries (libstdc++'s is in
             // 2174, so every real time is negative there): moving the sign bit keeps the order for any count; 0 stays "unknown".
             std::error_code time_error;
@@ -100,7 +112,7 @@ int main(int argc, char **argv) {
                 if (const std::uint64_t k = ps2::vurecomp::input_key(in)) {
                     const auto [at, fresh] = copy_of.emplace(k, inputs.size());
                     if (fresh) inputs.push_back(std::move(in));
-                    else if (ps2::vurecomp::better_input(in, inputs[at->second])) inputs[at->second] = std::move(in);
+                    else if (in.unseen == inputs[at->second].unseen && ps2::vurecomp::better_input(in, inputs[at->second])) inputs[at->second] = std::move(in);
                     continue;
                 }
             inputs.push_back(std::move(in));
@@ -108,6 +120,7 @@ int main(int argc, char **argv) {
         return true;
     };
     if (std::string(argv[1]) != "-" && !load(ps2::os::path(argv[1]), 1)) return 1;
+    if (!unseen_dir.empty() && !load(unseen_dir, 1, true)) return 1;  // (after the recorded ones, which stay)
     if (has_vu0_dir && !load(vu0_dir, 0)) return 1;
     const ps2::vurecomp::Result result = ps2::vurecomp::generate_files(std::move(inputs), out_dir, 0, 16, true, strict_aot);
     std::printf("%zu VU programs, %zu of them jump targets, %zu rejected\n", result.programs, result.jump_targets, result.skipped);

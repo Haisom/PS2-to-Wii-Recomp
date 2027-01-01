@@ -82,6 +82,56 @@ std::vector<Snr2Module> read_modules(const std::string &dir) {
 // with no code in the file (recomp::no_file_code). The pipeline captures what the game unpacks into it
 // as files named <base>_<name>.bin, one content per file, and this reads them
 // all as images of the one window, each a module to translate for that base.
+struct AotImage {
+    Snr2Module module;
+    bool sparse = false;
+    std::uint32_t text_begin = 0, text_end = 0;
+    std::vector<std::uint32_t> entries, candidates;
+};
+
+std::vector<AotImage> read_aot(const std::string &dir, std::vector<std::uint32_t> &main_entries, std::vector<std::uint32_t> &main_candidates) {
+    namespace fs = std::filesystem;
+    std::vector<AotImage> images;
+    const fs::path root = ps2::os::path(dir);
+    if (std::ifstream in(root / "main_entries.txt"); in) {
+        std::uint32_t entry = 0;
+        while (in >> std::hex >> entry) main_entries.push_back(entry);
+    }
+    if (std::ifstream in(root / "main_candidates.txt"); in) {
+        std::set<std::uint32_t> unique;
+        std::uint32_t candidate = 0;
+        while (in >> std::hex >> candidate) unique.insert(candidate);
+        main_candidates.assign(unique.begin(), unique.end());
+    }
+    std::vector<fs::path> requests;
+    for (const auto &item : fs::directory_iterator(root))
+        if (item.path().extension() == ".req") requests.push_back(item.path());
+    std::sort(requests.begin(), requests.end());
+    for (const fs::path &req : requests) {
+        AotImage a;
+        a.module.name = ps2::os::utf8(req.stem());
+        fs::path bin = req;
+        bin.replace_extension(".bin");
+        std::ifstream data(bin, std::ios::binary);
+        if (!data) throw std::runtime_error("no image beside " + ps2::os::utf8(req));
+        a.module.bytes.assign(std::istreambuf_iterator<char>(data), {});
+        a.module.size = static_cast<std::uint32_t>(a.module.bytes.size());
+        std::ifstream in(req);
+        std::string key;
+        while (in >> key) {
+            std::uint32_t x = 0, y = 0;
+            if (key == "base" && in >> std::hex >> x) a.module.base = x;
+            else if (key == "sparse" && in >> std::hex >> x) a.sparse = x != 0;
+            else if (key == "text" && in >> std::hex >> x >> y) { a.text_begin = x; a.text_end = y; }
+            else if (key == "entry" && in >> std::hex >> x) a.entries.push_back(x);
+            else if (key == "cand" && in >> std::hex >> x) a.candidates.push_back(x);
+        }
+        if (a.module.size < 0x400u || (a.module.size & 3u)) throw std::runtime_error("image too small or not whole words: " + ps2::os::utf8(bin));
+        images.push_back(std::move(a));
+    }
+    return images;
+}
+
 std::vector<Snr2Module> read_overlays(const std::string &dir) {
     std::vector<Snr2Module> overlays;
     for (const auto &path : std::filesystem::directory_iterator(ps2::os::path(dir))) {
@@ -141,11 +191,77 @@ std::map<std::uint32_t, Toggle> read_toggles(const std::string &path) {
 }
 
 int usage() {
-    std::fprintf(stderr, "usage: eerecomp <elf> [--entries file] [--modules dir] [--overlays dir] [--programs dir] [--probes file] [--toggles file] [--ee-unit-kib 4|8|16] [--out dir] [--stats]\n");
+    std::fprintf(stderr, "usage: eerecomp <elf> [--entries file] [--modules dir] [--overlays dir] [--programs dir] [--aot dir] [--probes file] [--toggles file] [--ee-unit-kib 4|8|16] [--out dir] [--stats] [--vu0-flags-readers]\n");
     std::fprintf(stderr, "       eerecomp --live-image <captured.bin> --base <hex> --stamp <hex> --out <dir> [--entry <hex>]... [--expect-name <base_crc>] [--dense-checks]\n");
     return 2;
 }
 
+}
+
+// --natives: a line is <address> <name> and lists of registers, r= w= k= kv= kf= km= (runtime/include/ps2/ee_native.hpp).
+std::map<std::uint32_t, NativeFunction> read_natives(const std::string &path) {
+    static const char *const kNames[32] = {"zero", "at", "v0", "v1", "a0", "a1", "a2", "a3", "t0", "t1", "t2", "t3", "t4", "t5", "t6", "t7",
+                                           "s0",   "s1", "s2", "s3", "s4", "s5", "s6", "s7", "t8", "t9", "k0", "k1", "gp", "sp", "fp", "ra"};
+    std::ifstream in(path);
+    if (!in) throw std::runtime_error("cannot read " + path);
+    std::map<std::uint32_t, NativeFunction> natives;
+    std::string image;
+    for (std::string text; std::getline(in, text);) {
+        if (const auto hash = text.find('#'); hash != std::string::npos) text.resize(hash);
+        std::istringstream words(text);
+        std::string address, name;
+        if (!(words >> address >> name)) continue;
+        if (address == "image") {
+            image = name;
+            continue;
+        }
+        NativeFunction f;
+        f.name = name;
+        f.image = image;
+        for (std::string word; words >> word;) {
+            const auto eq = word.find('=');
+            if (eq == std::string::npos) throw std::runtime_error("natives: " + word + " in the line of " + name);
+            const std::string kind = word.substr(0, eq);
+            std::istringstream list(word.substr(eq + 1));
+            for (std::string item; std::getline(list, item, ',');) {
+                const auto number = [&](const char *prefix) -> int {
+                    const std::size_t n = std::strlen(prefix);
+                    if (item.compare(0, n, prefix) != 0 || item.size() == n) return -1;
+                    for (std::size_t k = n; k < item.size(); ++k)
+                        if (item[k] < '0' || item[k] > '9') return -1;
+                    const int v = std::stoi(item.substr(n));
+                    return v < 32 ? v : -1;
+                };
+                if (kind == "r" || kind == "w" || kind == "k") {
+                    int r = -1;
+                    for (int k = 1; k < 32; ++k)
+                        if (item == kNames[k]) r = k;
+                    if (r < 0) throw std::runtime_error("natives: the register " + item + " in the line of " + name);
+                    (kind == "r" ? f.reads : kind == "w" ? f.writes : f.kills) |= 1u << r;
+                } else if (kind == "kv") {
+                    const int r = item == "acc" ? 0 : number("vf");
+                    if (r < 0 || (r == 0 && item != "acc")) throw std::runtime_error("natives: the register " + item + " in the line of " + name);
+                    f.vf_kills |= 1u << r;
+                } else if (kind == "kf") {
+                    const int r = number("f");
+                    if (r < 0) throw std::runtime_error("natives: the register " + item + " in the line of " + name);
+                    f.f_kills |= 1u << r;
+                } else if (kind == "km") {
+                    if (item == "facc") f.misc_kills |= 1u;
+                    else if (item == "q") f.misc_kills |= 2u;
+                    else if (item == "flags") f.misc_kills |= 4u;
+                    else if (item == "hilo") f.misc_kills |= 8u;
+                    else if (item == "fcr") f.misc_kills |= 16u;
+                    else throw std::runtime_error("natives: " + item + " in the line of " + name);
+                } else {
+                    throw std::runtime_error("natives: " + word + " in the line of " + name);
+                }
+            }
+        }
+        if (f.writes & f.kills) throw std::runtime_error("natives: a register both written and killed in the line of " + name);
+        natives[static_cast<std::uint32_t>(std::stoul(address, nullptr, 16))] = f;
+    }
+    return natives;
 }
 
 int main(int argc, char **argv) {
@@ -219,9 +335,10 @@ int main(int argc, char **argv) {
             return 1;
         }
     }
-    std::string elf_path = argv[1], entries_path, out, probes_path, toggles_path, modules_dir, overlays_dir, programs_dir;
+    std::string elf_path = argv[1], entries_path, out, probes_path, toggles_path, modules_dir, overlays_dir, programs_dir, aot_dir;
     CodegenOptions options;
-    bool stats = false;
+    bool stats = false, aot_reached = false, vu0_flags_readers = false, count_calls = false;
+    std::string hot_entries_path, held_units_path, natives_path, cover_path, far_path;
     for (int i = 2; i < argc; ++i) {
         const std::string arg = argv[i];
         if (arg == "--entries" && i + 1 < argc) entries_path = argv[++i];
@@ -231,6 +348,15 @@ int main(int argc, char **argv) {
         else if (arg == "--toggles" && i + 1 < argc) toggles_path = argv[++i];
         else if (arg == "--modules" && i + 1 < argc) modules_dir = argv[++i];
         else if (arg == "--overlays" && i + 1 < argc) overlays_dir = argv[++i];
+        else if (arg == "--aot" && i + 1 < argc) aot_dir = argv[++i];
+        else if (arg == "--aot-reached") aot_reached = true;
+        else if (arg == "--vu0-flags-readers") vu0_flags_readers = true;  // (codegen.hpp, CodegenOptions::vu0_flags_readers)
+        else if (arg == "--count-calls") count_calls = true;  // (codegen.hpp, CodegenOptions::count_calls)
+        else if (arg == "--hot-entries" && i + 1 < argc) hot_entries_path = argv[++i];  // (CodegenOptions::hot_entries)
+        else if (arg == "--held-units" && i + 1 < argc) held_units_path = argv[++i];  // (CodegenOptions::held_units)
+        else if (arg == "--natives" && i + 1 < argc) natives_path = argv[++i];  // (CodegenOptions::natives)
+        else if (arg == "--cover" && i + 1 < argc) cover_path = argv[++i];  // (CodegenOptions::cover)
+        else if (arg == "--far" && i + 1 < argc) far_path = argv[++i];  // (CodegenOptions::far)
         else if (arg == "--programs" && i + 1 < argc) programs_dir = argv[++i];
         else if (arg == "--ee-unit-kib" && i + 1 < argc) {
             const std::string kib = argv[++i];
@@ -244,9 +370,58 @@ int main(int argc, char **argv) {
 
     try {
         const Image image = Image::load(elf_path);
-        const Entries entries = entries_path.empty() ? Entries{} : read_entries(entries_path);
+        Entries entries = entries_path.empty() ? Entries{} : read_entries(entries_path);
+        // --aot <dir>: what a run with PS2_EE_AOT_DIR kept of the code it translated while the game ran (runtime/src/ee_live.cpp,
+        // aot_record): the program's late entry points and every image with its request.
+        Search main_search;
+        std::vector<AotImage> aot = aot_dir.empty() ? std::vector<AotImage>{} : read_aot(aot_dir, entries.main, main_search.candidates);
+        // And the other way: every word of the program's segments and of the other images that points into an image
+        // is a candidate of that image (a table of the program's data that names the image's functions, C++ member
+        // function pointers among them). A run would have found them in memory; here they come from the files.
+        {
+            const auto le32 = [](const std::vector<std::uint8_t> &b, std::size_t i) {
+                return static_cast<std::uint32_t>(b[i]) | static_cast<std::uint32_t>(b[i + 1]) << 8 | static_cast<std::uint32_t>(b[i + 2]) << 16 |
+                       static_cast<std::uint32_t>(b[i + 3]) << 24;
+            };
+            std::vector<std::set<std::uint32_t>> found(aot.size());
+            const auto take = [&](const std::vector<std::uint8_t> &bytes, std::size_t skip) {
+                for (std::size_t i = 0; i + 4 <= bytes.size(); i += 4) {
+                    const std::uint32_t w = le32(bytes, i);
+                    if (w & 3u) continue;
+                    for (std::size_t k = 0; k < aot.size(); ++k)
+                        if (k != skip && w >= aot[k].module.base && w < aot[k].module.base + aot[k].module.size) found[k].insert(w);
+                }
+            };
+            for (const Segment &seg : image.segments()) take(seg.bytes, ~static_cast<std::size_t>(0));
+            for (std::size_t k = 0; k < aot.size(); ++k) take(aot[k].module.bytes, k);
+            std::size_t added = 0;
+            for (std::size_t k = 0; k < aot.size(); ++k) {
+                std::set<std::uint32_t> all(aot[k].candidates.begin(), aot[k].candidates.end());
+                const std::size_t before = all.size();
+                all.insert(found[k].begin(), found[k].end());
+                added += all.size() - before;
+                aot[k].candidates.assign(all.begin(), all.end());
+            }
+            if (added) std::printf("%zu addresses of the images' code found as words of the program and the other images\n", added);
+        }
+        // Every word of the images that is the address of an instruction word of the program: a function the program
+        // has may be reached only through a pointer the modules hold (a table of handlers), which no walk of the
+        // program's own code finds. Taken as candidates, as a run would have found them: what follows must decode as
+        // code (Search::candidates).
+        {
+            std::set<std::uint32_t> pointed(main_search.candidates.begin(), main_search.candidates.end());
+            const std::size_t before = pointed.size();
+            for (const AotImage &a : aot)
+                for (std::size_t i = 0; i + 4 <= a.module.bytes.size(); i += 4) {
+                    const std::uint32_t w = static_cast<std::uint32_t>(a.module.bytes[i]) | static_cast<std::uint32_t>(a.module.bytes[i + 1]) << 8 |
+                                            static_cast<std::uint32_t>(a.module.bytes[i + 2]) << 16 | static_cast<std::uint32_t>(a.module.bytes[i + 3]) << 24;
+                    if ((w & 3u) == 0 && image.executable(w)) pointed.insert(w);
+                }
+            main_search.candidates.assign(pointed.begin(), pointed.end());
+            if (pointed.size() != before) std::printf("%zu addresses of the program's code found as words of the images\n", pointed.size() - before);
+        }
         const Links imports = snr2_imports(image);
-        Program program = analyse(image, entries.main, dynamic_sites(imports));
+        Program program = analyse(image, entries.main, dynamic_sites(imports), main_search);
         std::map<Op, std::size_t> histogram;
         for (std::uint32_t pc = program.base; pc < program.end; pc += 4)
             if (program.is_code(pc)) ++histogram[decode(*image.word(pc), pc).op];
@@ -282,8 +457,12 @@ int main(int argc, char **argv) {
         if (!modules.empty())
             std::printf("%zu modules, code %zu instructions (%zu KiB), %zu sites in the program linked at run time\n", modules.size(), module_code,
                         module_code * 4 / 1024, imports.size());
-        const std::vector<Snr2Module> overlays =
+        std::vector<Snr2Module> overlays =
             overlays_dir.empty() || !std::filesystem::exists(ps2::os::path(overlays_dir)) ? std::vector<Snr2Module>{} : read_overlays(overlays_dir);
+        // an image the run kept with its request is translated from that, not as a plain capture as well
+        overlays.erase(std::remove_if(overlays.begin(), overlays.end(), [&](const Snr2Module &o) {
+            return std::any_of(aot.begin(), aot.end(), [&](const AotImage &a) { return a.module.name == o.name; });
+        }), overlays.end());
         // Data in a window lives and dies with the game, so captures of one
         // image differ in bytes it wrote since. The code identifies the image:
         // analyse every capture with the same seeds, group the ones answering
@@ -344,12 +523,43 @@ int main(int argc, char **argv) {
                 if ((f == Flow::Jump || f == Flow::Call) && t >= program.base && t < program.end && !program.entries.count(t)) called_out.insert(t);
             }
         }
+        std::size_t aot_code = 0;
+        for (const AotImage &a : aot) {
+            const std::uint32_t size = a.module.size;
+            images.push_back(Image::raw(a.module.base, a.module.bytes, a.text_end > a.text_begin ? std::pair{a.text_begin, a.text_end} : std::pair{a.module.base, a.module.base + size}));
+            Search search;
+            // --aot-reached: only what the entry points and the pointers found in memory reach, not everything in the image
+            // that looks like code: a smaller build for a machine with little memory, which stops at code nothing reached.
+            search.whole_image = !aot_reached;
+            search.after_return = !aot_reached;
+            search.candidates = a.candidates;
+            programs.push_back(analyse(images.back(), a.entries, {}, search));
+            aot_code += code_size(programs.back());
+            std::vector<std::pair<std::uint32_t, std::uint32_t>> checks;
+            std::vector<std::uint32_t> soft;
+            if (a.sparse) {
+                HeadChecks heads = entry_head_checks(a.module, programs.back());
+                checks = std::move(heads.hard);
+                soft = std::move(heads.soft);
+            } else {
+                checks = checks_for_window(a.module, programs.back());
+            }
+            translations.push_back({&images.back(), &programs.back(), nullptr, "a_" + a.module.name + "_", false, a.module.name, size, std::move(checks), true, a.module.base, std::move(soft)});
+            for (std::uint32_t pc = a.module.base; pc < a.module.base + size; pc += 4) {
+                if (!programs.back().is_code(pc)) continue;
+                const Insn i = decode(*images.back().word(pc), pc);
+                const Flow f = flow(i.op);
+                const std::uint32_t t = i.jump_target();
+                if ((f == Flow::Jump || f == Flow::Call) && t >= program.base && t < program.end && !program.entries.count(t)) called_out.insert(t);
+            }
+        }
+        if (!aot.empty()) std::printf("%zu images kept by a run, code %zu instructions (%zu KiB)\n", aot.size(), aot_code, aot_code * 4 / 1024);
         // Window code jumps into the program at places the program may reach
         // only through pointers, if at all: entry points of it all the same.
         if (!called_out.empty()) {
             std::vector<std::uint32_t> seeds = entries.main;
             seeds.insert(seeds.end(), called_out.begin(), called_out.end());
-            program = analyse(image, seeds, dynamic_sites(imports));
+            program = analyse(image, seeds, dynamic_sites(imports), main_search);
             std::printf("%zu entry points of the program called from modules and code windows\n", called_out.size());
         }
         if (!overlays.empty()) {
@@ -401,6 +611,60 @@ int main(int argc, char **argv) {
 
         if (!out.empty()) {
             options.output = out;
+            options.vu0_flags_readers = vu0_flags_readers;
+            options.count_calls = count_calls;
+            if (!hot_entries_path.empty()) {
+                std::ifstream in(hot_entries_path);
+                std::uint32_t address;
+                std::uint64_t calls;
+                while (in >> std::hex >> address >> std::dec >> calls) options.hot_entries[address] = calls;
+            }
+            if (!held_units_path.empty()) {
+                std::ifstream in(held_units_path);
+                if (!in) {
+                    std::fprintf(stderr, "eerecomp: cannot read %s\n", held_units_path.c_str());
+                    return 1;
+                }
+                for (std::string name; in >> name;) options.held_units.insert(name);
+            }
+            if (!natives_path.empty()) options.natives = read_natives(natives_path);
+            if (!cover_path.empty()) {
+                std::ifstream in(cover_path);
+                if (!in) {
+                    std::fprintf(stderr, "eerecomp: cannot read %s\n", cover_path.c_str());
+                    return 1;
+                }
+                std::string image;
+                std::uint32_t address;
+                std::size_t n = 0;
+                for (std::string text; std::getline(in, text);) {
+                    std::istringstream words(text);
+                    if (!(words >> image >> std::hex >> address)) continue;  // (a line's " F" is --far's)
+                    options.cover[image == "main" ? std::string() : image].insert(address);
+                    ++n;
+                }
+                options.cover_known = true;
+                std::printf("cover: %zu stretches of %zu images began in the runs\n", n, options.cover.size());
+            }
+            if (!far_path.empty()) {
+                std::ifstream in(far_path);
+                if (!in) {
+                    std::fprintf(stderr, "eerecomp: cannot read %s\n", far_path.c_str());
+                    return 1;
+                }
+                std::size_t ran = 0, far = 0;
+                for (std::string text; std::getline(in, text);) {
+                    std::istringstream words(text);
+                    std::string image, flag;
+                    std::uint32_t address;
+                    if (!(words >> image >> std::hex >> address)) continue;
+                    const std::string prefix = image == "main" ? std::string() : image;
+                    ran += options.ran[prefix].insert(address).second;
+                    if (words >> flag && flag == "F") far += options.far[prefix].insert(address).second;
+                }
+                options.far_known = true;
+                std::printf("far: %zu stretches ran, %zu of them went beyond main memory\n", ran, far);
+            }
             if (!probes_path.empty())
                 for (std::uint32_t a : read_entries(probes_path).main) options.probes.insert(a);
             if (!toggles_path.empty()) options.toggles = read_toggles(toggles_path);
